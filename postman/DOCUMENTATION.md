@@ -1,9 +1,9 @@
 ![Polyvox](https://raw.githubusercontent.com/jchristn/Polyvox/main/assets/logo-dark.png)
 
-# Polyvox API v1.0.0
+# Polyvox API v1.1.0
 
 Transcribe audio/video with optional online speaker diarization and optional audio
-clips. Choose a readable text stream, complete JSON, JSONL, or SSE. The service
+clips. Choose a readable text stream, complete JSON, JSONL, SSE, SRT, or WebVTT. The service
 feeds a shared PCM stream to independently replaceable speech-recognition and
 diarization providers. Final text and speaker labels arrive together, once per
 segment.
@@ -35,17 +35,20 @@ supplied environment contains an empty, masked token field.
 | `base_url` | `http://127.0.0.1:8000` | Service origin, without a trailing slash; change for staging/production |
 | `api_token` | empty | Service bearer token when `API_TOKEN` is configured; not a Postman or Hugging Face token |
 | `audio_file` | `tests/fixtures/jfk.wav` | File for editable transcription requests, relative to the working directory |
-| `output_format` | `json` | `text`, `json`, `jsonl`, or `sse` for the configured-output request |
+| `output_format` | `json` | `text`, `json`, `jsonl`, `sse`, `srt`, or `vtt` for the configured-output request |
 | `diarization` | `true` | Enable speaker labels for editable requests |
 | `include_audio` | `false` | Include base64 WAV clips in structured responses |
+| `include_words` | `false` | Include word times in structured responses |
+| `per_channel` | `false` | Transcribe each audio channel separately |
 | `fixture_audio_file` | `tests/fixtures/jfk.wav` | Known speech fixture used by the acceptance suite |
 | `invalid_audio_file` | `openapi.yaml` | Non-media file used deliberately by error tests |
 | `expected_text` | `country` | Recognized word checked only in acceptance requests |
 | `expected_language_prefix` | `en` | Language prefix checked only in acceptance requests |
 
-Editable requests use your `audio_file`, `diarization`, and `include_audio`
-variables. The configured-output request also uses `output_format`.
-The text request explicitly disables audio. Fixed acceptance cases intentionally
+Editable requests use your `audio_file`, `diarization`, `include_audio`,
+`include_words`, and `per_channel` variables. The configured-output request also
+uses `output_format`. The text, SRT, and VTT requests explicitly disable audio and
+word times. Fixed acceptance cases intentionally
 keep their format and boolean combinations fixed so that changing an exploratory
 variable cannot remove coverage. Both groups reuse `base_url` and `api_token`.
 If you select a file through the picker, Postman may replace that request's
@@ -54,8 +57,8 @@ If you select a file through the picker, Postman may replace that request's
 ## Requests and outputs
 
 Every transcription request is a multipart POST to `/transcribe`, with a required
-`file` field. `format`, `diarization`, and `include_audio` may appear in the query
-or as multipart text fields. Use each option once; duplicate values are rejected,
+`file` field. `format`, `diarization`, `include_audio`, `include_words`, and
+`per_channel` may appear in the query or as multipart text fields. Use each option once; duplicate values are rejected,
 including duplicates split between query and body.
 
 | Format | Content-Type | Completion |
@@ -64,17 +67,24 @@ including duplicates split between query and body.
 | `json` | `application/json` | One complete transcript object |
 | `jsonl` | `application/x-ndjson` | One JSON event per line, ending with `complete` |
 | `sse` | `text/event-stream` | Named events with JSON `data`, ending with `complete` |
+| `srt` | `application/x-subrip` | Sent only when complete; failures are HTTP errors |
+| `vtt` | `text/vtt` | Sent only when complete; failures are HTTP errors |
 
 A segment contains `start`, `end`, `len`, `text`, and `speaker`. Times are seconds,
 with `len = end - start`. Disabled diarization uses `UNKNOWN`; enabled labels
 such as `SPEAKER_00` are local to the session and are estimates, not identities.
 Unassigned speech may also be `UNKNOWN`.
 
+With `include_words`, each segment has `words`, a list of `text`, `start`, and `end`.
+With `per_channel`, each segment has a zero-based `channel`, segments from all
+channels are ordered by `start`, and speaker labels are local to their channel.
+Combined channel duration counts against `MAX_DURATION`.
+
 When audio is enabled, each structured segment includes `audio` with `encoding`
 `base64`, `content_type` `audio/wav`, `sample_rate` 16000, `channels` 1, and `data`.
 Decode `data` to obtain a complete PCM16 WAV for that source interval. It contains
-the normalized mixed source, not an isolated speaker. Text with audio enabled
-returns 400. Audio output is capped by the server's `MAX_AUDIO_BYTES`.
+the normalized mixed source (or the segment's channel with `per_channel`), not an
+isolated speaker. Text, SRT, or VTT with audio or word times enabled returns 400. Audio output is capped by the server's `MAX_AUDIO_BYTES`.
 
 For JSONL/SSE, append each `segment` by its zero-based `id`; all have `final: true`.
 `started`, `attempt`, and optional `heartbeat` events precede or accompany results.
@@ -97,14 +107,14 @@ not perform a model inference. `/metrics` reports job/circuit state.
 
 | HTTP status / stream error status | Meaning |
 | --- | --- |
-| 400 | Missing file, invalid/repeated option, or audio requested with text |
+| 400 | Missing file, invalid/repeated option, or audio/word times requested with text, SRT, or VTT |
 | 401 | Missing/invalid required bearer token |
 | 413 | Upload exceeds the server limit |
-| 422 | Invalid media, excessive duration, or excessive emitted audio |
+| 422 | Invalid media, too many channels, excessive duration, or excessive emitted audio |
 | 503 | Busy, backend unavailable, or circuit cooldown; respect Retry-After when present |
 | 504 | Processing deadline exceeded |
 
-For JSON, failures use normal HTTP status codes. For text/JSONL/SSE, a response
+For JSON, SRT, and VTT, failures use normal HTTP status codes. For text/JSONL/SSE, a response
 can start with HTTP 200 and subsequently fail in its terminal marker/event.
 A successful HTTP status by itself is therefore insufficient for streams.
 Workers are isolated, admission is bounded, and jobs are cancelled on detected
@@ -114,9 +124,9 @@ disconnects. Jobs are not persisted across server failure.
 
 - **Service status**: public health/readiness and authenticated metrics.
 - **Transcribe your audio**: editable requests using your variables, with saved
-  response examples for JSON, text, SSE, JSONL, and audio clips.
-- **Acceptance suite**: 21 fixed scenarios, including every diarization/audio
-  combination in SSE/JSONL, form options, authentication policy, malformed media,
+  response examples for JSON, text, SSE, JSONL, SRT, VTT, and audio clips.
+- **Acceptance suite**: 26 fixed scenarios, including every diarization/audio
+  combination in SSE/JSONL, word times, per-channel output, subtitles, form options, authentication policy, malformed media,
   recovery, and model release. Run sequentially against an idle test instance.
   Intentional error responses pass when they match the expected contract.
 

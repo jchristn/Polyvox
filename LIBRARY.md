@@ -28,6 +28,19 @@ with service.stream("recording.wav", diarization=True, include_audio=False) as e
             raise RuntimeError(event)
 ```
 
+`transcribe()` and `stream()` take four keyword options: `diarization`,
+`include_audio`, `include_words`, and `per_channel`. They behave as described in
+the [API reference](REST_API.md). Subtitles are returned as a complete string:
+
+```python
+captions = service.subtitles("recording.wav", "srt", diarization=True)  # or "vtt"
+```
+
+`subtitles()` raises on any failure, and rejects `include_audio` and
+`include_words` as the HTTP API does. To render a result you already have, use
+`polyvox.format_srt(result)` or `polyvox.format_vtt(result)`; that transcript must
+have been made with `include_words=True`.
+
 `Transcriber()` reads environment settings. Explicit `Settings()` uses dataclass
 defaults; use `Settings.from_env()` when environment overrides are wanted.
 Per-call options must be Python booleans; omitted options inherit settings.
@@ -62,6 +75,11 @@ engine waits for the diarizer's stable watermark, assigns words by speaker
 overlap, and emits each segment once. Finishing flushes both models. No audio
 replay is needed for diarization. Session-wide speaker IDs are retained.
 
+For live multichannel input, use `ChannelEngine(settings, channels=2)`. It has the
+same methods, accepts interleaved PCM16 frames, adds `channel` to each segment, and
+merges channels in time order. `Engine` accepts mono only and rejects
+`Settings(per_channel=True)` rather than ignoring it.
+
 `Engine` runs in process. Its deadlines are checked between native calls, so
 hard cancellation requires process isolation; the file service supplies that.
 Always close it. It returns segment dictionaries, without HTTP/event envelopes.
@@ -94,6 +112,14 @@ eight requiring adaptation. Set `LANGUAGE` to a supported locale or `auto`.
 Diarization supports up to eight speakers. Neither parameter count nor download
 size establishes inference speed, accuracy, or peak memory; benchmark your audio.
 Review the upstream model licenses for your deployment.
+
+## Custom vocabulary is not available
+
+Polyvox has no option for boosting product names or other phrases. The pinned
+NeMo-Speech.cpp v0.3.0 runtime supports it, but it needs a tokenizer embedded in
+the model file, and neither pinned recognizer file has one. The runtime logs
+`boosting disabled` and returns the same transcript with or without phrases.
+See the [changelog](CHANGELOG.md) for the test evidence.
 
 ## Replace either provider
 
@@ -130,6 +156,16 @@ At finish the provider must flush all results. `close()` must safely release
 resources, including after partial initialization. Report the actual device.
 Raise `ConfigurationError` for incompatible setup and `BackendFailure` for
 retryable inference failure; do not silently switch devices.
+
+Two optional additions help with `per_channel`. Providers without them keep working:
+
+| Optional member | Effect |
+| --- | --- |
+| Recognizer `committed_until: float` | No later word will start before this session time. Advance it through silence so a quiet channel does not delay the others. Without it, the last returned word is used, and segments may wait until `finish()`. |
+| Either provider's `fork()` | Return an independent session that shares loaded weights. Forks are closed before the original. Without it, the factory is called once per channel and each call loads its own model. |
+
+Channels are driven one at a time, never concurrently, so a shared model does not
+need to be thread-safe across sessions. Word times need no provider changes.
 
 ```bash
 export ASR_PROVIDER=my_models:create_asr

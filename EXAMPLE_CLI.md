@@ -10,13 +10,26 @@ uv run --no-sync polyvox --input recording.wav \
   --diarize --include-audio
 ```
 
-`python transcriber.py` is an equivalent entry point. Both output paths are
-required and must differ from each other and the input. Output is staged before
-replacement; individual replacements are atomic, but the pair is not a
+`python transcriber.py` is an equivalent entry point. `--output-json` and
+`--output-txt` are both required unless you ask for subtitles. All paths must
+differ from each other and the input. Output is staged before
+replacement; individual replacements are atomic, but the set is not a
 transaction. JSON contains final segments and metadata; text contains timestamped
 speaker lines. Audio is embedded only in JSON.
 
-Use `--no-diarize` and `--no-include-audio` to override enabled environment
+Write subtitles, alone or with the other files:
+
+```bash
+uv run --no-sync polyvox --input call.wav --per-channel \
+  --output-srt output/call.srt --output-vtt output/call.vtt
+```
+
+`--per-channel` transcribes each channel separately. `--include-words` adds word
+times to the JSON file. `--include-words` and `--include-audio` need
+`--output-json`, because no other file can hold them.
+
+Use `--no-diarize`, `--no-include-audio`, `--no-include-words`, and
+`--no-per-channel` to override enabled environment
 defaults. Change `--model`, `--diarization-model`, `--runtime-dir`, or `--device`
 as appropriate. `--doctor` checks local prerequisites without loading models.
 Provider, language, limits, and recovery settings use environment variables;

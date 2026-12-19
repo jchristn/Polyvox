@@ -2,18 +2,20 @@
 
 # polyvox
 
-**v1.0.0 — Initial release.**
+**v1.1.0 — Word timestamps, per-channel transcription, and SRT/WebVTT subtitles.**
 
 polyvox is a local speech service and Python library with streaming transcription, optional
 speaker diarization, and optional audio clips for each segment. One shared PCM
 engine feeds resident speech-recognition and diarization models concurrently.
 Final text and speaker labels are emitted together, once per segment.
 
-Choose plain text, a complete JSON document, JSONL, or SSE. Enable diarization and
-audio independently per request. Every segment has `start`, `end`, `len`, `text`,
+Choose plain text, a complete JSON document, JSONL, SSE, SRT, or WebVTT. Enable
+diarization, word times, separate channels, and audio independently per request. Every segment has `start`, `end`, `len`, `text`,
 and `speaker`; timestamps and lengths are seconds. With diarization disabled,
 `speaker` is `UNKNOWN`. Audio, when requested in a structured format, is an inline
 base64 WAV containing that segment's normalized source audio.
+
+Every job is stateless: one file in, one transcript out, nothing kept between jobs.
 
 ## Choose the response you need
 
@@ -23,11 +25,23 @@ base64 WAV containing that segment's normalized source audio.
 | `json` | One complete transcript for storage or processing | Optional | Optional base64 WAV |
 | `jsonl` | Incremental records for scripts and data pipelines | Optional | Optional base64 WAV |
 | `sse` | Incremental JSON events for HTTP clients and browser `fetch` | Optional | Optional base64 WAV |
+| `srt` | Complete SubRip subtitle file | Optional | Disabled |
+| `vtt` | Complete WebVTT subtitle file | Optional | Disabled |
 
-Set `diarization` and `include_audio` independently in query parameters or
-multipart fields. Structured segments always include `start`, `end`, and `len`.
+Options are independent and off by default. Set them in query parameters or
+multipart fields:
+
+| Option | Effect |
+| --- | --- |
+| `diarization` | Label speakers |
+| `include_words` | Add each word's `text`, `start`, and `end` (JSON, JSONL, SSE) |
+| `per_channel` | Transcribe each audio channel separately, for calls with one speaker per channel |
+| `include_audio` | Add a WAV clip to each segment (JSON, JSONL, SSE) |
+
+ Structured segments always include `start`, `end`, and `len`.
 A successful event stream ends with `complete`; readable text ends with
-`# complete`. An interrupted stream is a partial result.
+`# complete`. An interrupted stream is a partial result. Subtitles are sent only
+after the whole job succeeds; a failure is an HTTP error, never a shortened file.
 
 ## How a session produces results
 
@@ -90,6 +104,10 @@ provider interfaces, timestamp requirements, and runnable usage.
 curl -N -F 'file=@recording.wav' \
   'http://localhost:8000/transcribe?format=text&diarization=true'
 
+# Subtitles for a two-channel call recording
+curl -F 'file=@call.wav' \
+  'http://localhost:8000/transcribe?format=srt&per_channel=true' -o call.srt
+
 # Complete JSON, including clips; options may also be multipart fields
 curl -F 'file=@recording.wav' -F 'format=json' \
   -F 'diarization=true' -F 'include_audio=true' http://localhost:8000/transcribe
@@ -100,6 +118,7 @@ from polyvox import Settings, Transcriber
 
 service = Transcriber(Settings())
 result = service.transcribe("recording.wav", diarization=True, include_audio=True)
+captions = service.subtitles("recording.wav", "vtt", diarization=True)
 with service.stream("recording.wav", diarization=True) as events:
     for event in events:
         print(event)
@@ -119,8 +138,8 @@ text); partial output alone does not establish success. Jobs are not durable.
 
 ## Server image builds
 
-`./build-server.sh v1.0.0` (or `build-server.bat v1.0.0` on Windows) builds and
-publishes `jchristn77/polyvox-server:v1.0.0` and `:latest` through
+`./build-all.sh v1.1.0` (or `build-all.bat v1.1.0` on Windows) builds and
+publishes `jchristn77/polyvox-server:v1.1.0` and `:latest` through
 `cloud-jchristn77-jchristn77`, for Linux amd64 and arm64/v8. The supplied tag is
 required; both tags refer to the same build. See [publishing setup](GETTING_STARTED.md#publish-the-server-image)
 for authentication and the distinction between local builds and publication.
@@ -131,12 +150,12 @@ Drag [Polyvox.postman_collection.json](postman/Polyvox.postman_collection.json) 
 [Polyvox.local.postman_environment.json](postman/Polyvox.local.postman_environment.json)
 into Postman's **Import** window, then select **Polyvox - Local**. The collection
 includes documented requests, saved responses, and `{{variables}}` for the server,
-authentication, input file, output format, diarization, and audio clips.
+authentication, input file, output format, and every request option.
 See the [import instructions](postman/README.md) for local file selection.
 
 ## Documentation
 
 - [REST API](REST_API.md), [OpenAPI contract](openapi.yaml), [Postman](postman/README.md)
 - [Library and model adapters](LIBRARY.md), [HTTP client example](examples/README.md)
-- [Docker setup](GETTING_STARTED.md), [CLI](EXAMPLE_CLI.md), [hardware](HARDWARE.md)
+- [Docker setup](GETTING_STARTED.md), [Docker Hub overview](DOCKERHUB_README.md), [CLI](EXAMPLE_CLI.md), [hardware](HARDWARE.md)
 - [Testing and CI](TESTING.md), [changelog](CHANGELOG.md)

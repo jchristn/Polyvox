@@ -1,6 +1,7 @@
 """One-pass, model-independent PCM engine shared by files and live library sessions."""
 
 import base64
+import heapq
 import io
 import math
 import sys
@@ -10,13 +11,15 @@ import wave
 from array import array
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from dataclasses import replace
 
 from .config import Settings
-from .errors import BackendFailure, InvalidMedia, JobTimeout
+from .errors import BackendFailure, ConfigurationError, InvalidMedia, JobTimeout
 from .providers import create_provider
 
 SAMPLE_RATE = 16000
 CHUNK_FRAMES = 2560
+AUDIO_BUDGET = "Audio output exceeds MAX_AUDIO_BYTES; disable include_audio or split input"
 
 
 class Engine:
@@ -29,6 +32,8 @@ class Engine:
 
     def __init__(self, settings=None, *, asr_factory=None, diarizer_factory=None):
         self.settings = settings or Settings()
+        if self.settings.per_channel:
+            raise ConfigurationError("Engine accepts mono PCM; use ChannelEngine for per_channel")
         self._resources = ExitStack()
         self._closed = False
         self._finished = False
@@ -172,6 +177,15 @@ class Engine:
             "text": " ".join(word.text for word in words).strip(),
             "speaker": speaker,
         }
+        if self.settings.include_words:
+            segment["words"] = [
+                {
+                    "text": word.text,
+                    "start": min(round(word.start, 3), end),
+                    "end": min(round(word.end, 3), end),
+                }
+                for word in words
+            ]
         if self.audio is not None:
             first = round(start * SAMPLE_RATE)
             last = round(end * SAMPLE_RATE)
@@ -186,9 +200,7 @@ class Engine:
             data = base64.b64encode(clip.getvalue()).decode("ascii")
             self.audio_bytes += len(data)
             if self.audio_bytes > self.settings.max_audio_bytes:
-                raise InvalidMedia(
-                    "Audio output exceeds MAX_AUDIO_BYTES; disable include_audio or split input"
-                )
+                raise InvalidMedia(AUDIO_BUDGET)
             segment["audio"] = {
                 "encoding": "base64",
                 "content_type": "audio/wav",
@@ -200,8 +212,25 @@ class Engine:
         return segment
 
     @property
+    def language(self):
+        return self.asr.language
+
+    @property
+    def watermark(self):
+        """No later segment starts before this session time (with rounding slack).
+
+        Providers commit words in order, so their last word is always a safe bound.
+        An optional ``committed_until`` attribute advances it through silence.
+        """
+        if self._finished:
+            return math.inf
+        if self.pending:
+            return self.pending[0][0].start - 0.002
+        return max(self._last_word_end, getattr(self.asr, "committed_until", 0.0)) - 0.002
+
+    @property
     def metadata(self):
-        return {
+        metadata = {
             "backend": "streaming-engine",
             "asr_provider": self.settings.asr_provider,
             "diarization_provider": self.settings.diarization_provider if self.diarizer else None,
@@ -213,4 +242,122 @@ class Engine:
             "include_audio": self.settings.include_audio,
             "alignment": "word-timestamps",
             "single_pass": True,
+        }
+        # Absent unless requested, so default metadata is unchanged.
+        if self.settings.include_words:
+            metadata["include_words"] = True
+        return metadata
+
+
+class ChannelEngine:
+    """Transcribe interleaved PCM16 channels separately on one shared clock.
+
+    Every segment carries a zero-based ``channel``. Segments from all channels are
+    released in start-time order; simultaneous speech stays in separate segments.
+    Channels run in turn, so work grows with the channel count. Providers offering
+    an optional ``fork()`` share loaded weights; others load once per channel.
+    """
+
+    def __init__(self, settings=None, *, channels, asr_factory=None, diarizer_factory=None):
+        self.settings = settings or Settings(per_channel=True)
+        if not 1 <= channels <= self.settings.max_channels:
+            raise InvalidMedia(
+                f"Audio has {channels} channels; "
+                f"MAX_CHANNELS allows 1 to {self.settings.max_channels}"
+            )
+        self.channels = channels
+        self.frames = 0
+        self.segment_count = 0
+        self._ready = []
+        self._last_start = 0.0
+        self._resources = ExitStack()
+        self.engines = []
+
+        def sharing(factory, attribute):
+            """Fork the first channel's provider when it can share its model."""
+
+            def create(config):
+                first = getattr(self.engines[0], attribute) if self.engines else None
+                if hasattr(first, "fork"):
+                    return first.fork()
+                kind = "asr" if attribute == "asr" else "diarization"
+                return factory(config) if factory else create_provider(kind, config)
+
+            return create
+
+        try:
+            for _ in range(channels):
+                engine = Engine(
+                    replace(self.settings, per_channel=False),
+                    asr_factory=sharing(asr_factory, "asr"),
+                    diarizer_factory=sharing(diarizer_factory, "diarizer"),
+                )
+                # Forks close before the first engine, which owns the shared model.
+                self._resources.callback(engine.close)
+                self.engines.append(engine)
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+    def close(self):
+        self._resources.close()
+
+    def push_pcm16(self, pcm: bytes) -> list[dict]:
+        """Accept at most one second of interleaved PCM16 LE frames."""
+        frame = 2 * self.channels
+        if len(pcm) % frame or len(pcm) > SAMPLE_RATE * frame:
+            raise ValueError("Provide complete interleaved PCM16 frames of at most one second")
+        self.frames += len(pcm) // frame
+        # Every channel is inference work, so the limit covers their combined duration.
+        if self.frames * self.channels > self.settings.max_duration * SAMPLE_RATE:
+            raise InvalidMedia("Combined channel audio exceeds MAX_DURATION")
+        samples = array("h", pcm)
+        return self._merge(
+            engine.push_pcm16(samples[channel :: self.channels].tobytes())
+            for channel, engine in enumerate(self.engines)
+        )
+
+    def finish(self) -> list[dict]:
+        return self._merge(engine.finish() for engine in self.engines)
+
+    def _merge(self, batches):
+        for channel, batch in enumerate(batches):
+            for segment in batch:
+                labelled = {"channel": channel, **segment}
+                # The count breaks ties; (start, channel) keeps the order deterministic.
+                entry = (segment["start"], channel, self.segment_count, labelled)
+                heapq.heappush(self._ready, entry)
+                self.segment_count += 1
+        if sum(engine.audio_bytes for engine in self.engines) > self.settings.max_audio_bytes:
+            raise InvalidMedia(AUDIO_BUDGET)
+        # Hold a segment until no channel can still produce an earlier one.
+        cutoff = min(engine.watermark for engine in self.engines)
+        released = []
+        while self._ready and self._ready[0][0] < cutoff:
+            start, _, _, segment = heapq.heappop(self._ready)
+            if start < self._last_start - 0.002:
+                raise BackendFailure("ASR provider returned words before its committed_until")
+            self._last_start = max(start, self._last_start)
+            released.append(segment)
+        return released
+
+    @property
+    def language(self):
+        """The first channel with a detected language; metadata lists every channel."""
+        languages = [engine.language for engine in self.engines]
+        return next((value for value in languages if value != "unknown"), languages[0])
+
+    @property
+    def metadata(self):
+        return {
+            **self.engines[0].metadata,
+            "per_channel": True,
+            "channels": self.channels,
+            "channel_languages": [engine.language for engine in self.engines],
         }

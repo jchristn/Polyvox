@@ -2,7 +2,7 @@
 setlocal
 
 rem Build and push the polyvox server image for the supplied version and latest.
-rem Usage: build-server.bat ^<tag^> (initial release: v1.0.0)
+rem Usage: build-server.bat ^<tag^> (for example v1.1.0)
 if "%~1"=="" goto :usage
 if not "%~2"=="" goto :usage
 
@@ -33,10 +33,24 @@ docker buildx build ^
     -t "%IMAGE%:latest" ^
     --push .
 set "EXITCODE=%errorlevel%"
+if not "%EXITCODE%"=="0" goto :done
+
+rem Pull the pushed tags back from Docker Hub to update the local copy.
+echo Pulling %IMAGE%:%POLYVOX_TAG%...
+docker pull "%IMAGE%:%POLYVOX_TAG%"
+set "EXITCODE=%errorlevel%"
+if not "%EXITCODE%"=="0" goto :done
+
+echo Pulling %IMAGE%:latest...
+docker pull "%IMAGE%:latest"
+set "EXITCODE=%errorlevel%"
+
+:done
+if "%EXITCODE%"=="0" echo Done.
 popd
 exit /b %EXITCODE%
 
 :usage
 echo Usage: %~nx0 ^<tag^>
-echo Example: %~nx0 v1.0.0
+echo Example: %~nx0 v1.1.0
 exit /b 1

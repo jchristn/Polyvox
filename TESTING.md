@@ -19,6 +19,10 @@ provider replacement, word timestamps and speaker splitting, exact WAV clips,
 audio/input limits, streaming delivery before completion, backpressure, client
 disconnects, retries before publication, no retry after a published segment,
 circuit recovery, subprocess-tree cancellation, and atomic output staging.
+`tests/test_channels.py` covers channel identity, time-ordered merging, shared
+limits, and providers with and without the optional members. `tests/test_subtitles.py`
+covers cue timing, splitting, labels, escaping, and file staging. `tests/test_api.py`
+checks that failed subtitle jobs return HTTP errors.
 Runtime/model download tests verify checksums and failure cleanup. Mock providers
 prove contracts and control flow; they do not prove recognition quality.
 
@@ -53,9 +57,10 @@ PowerShell uses `$env:NAME = "value"` instead of `export`. A different installed
 SDK can be selected with `NEMO_RUNTIME_DIR`; never overwrite an existing different
 runtime. Both models total about 849 MB and are loaded from local files.
 
-The 16 integration cases exercise real ASR and diarization through JSON, SSE,
+The 23 integration cases exercise real ASR and diarization through JSON, SSE,
 and JSONL for every diarization/audio flag combination, text with and without
-speakers, invalid-media recovery, duration rejection, and live PCM emission
+speakers, word times in each structured format, SRT and VTT, stereo channels compared
+with isolated transcripts of each channel, invalid-media recovery, duration rejection, and live PCM emission
 before EOF. Tests validate recognized words, segment durations, unique final
 IDs, exact decoded WAV durations, terminal success, and OpenAPI schemas.
 The fixture checks functionality, not multilingual accuracy or diarization
@@ -106,7 +111,8 @@ python scripts/container_smoke.py --image transcriber:test-amd64
 The script starts an isolated non-root container on an ephemeral localhost port,
 asserts that the container has no host/volume mounts, checks readiness, rejects
 corrupt media, and verifies real JSON/SSE/JSONL output using the included models
-with diarization and audio, final IDs, durations, and terminal success. A second
+with diarization and audio, final IDs, durations, and terminal success, then word
+times on an overlapping stereo recording and both subtitle formats. A second
 fresh container transcribes and diarizes the fixture with `--network none` and
 no mounts, proving that runtime inference needs no downloads. Containers
 are removed even on failure. QEMU emulation is useful for correctness but not
@@ -117,8 +123,8 @@ is intentionally specific to CPU images.
 ## HTTP clients and Postman
 
 Import the collection/environment JSON files described in
-[postman/README.md](postman/README.md). The full importable collection runs 30
-requests and 129 assertions; its fixed Acceptance suite runs 21 requests and 93
+[postman/README.md](postman/README.md). The full importable collection runs 37
+requests and 157 assertions; its fixed Acceptance suite runs 26 requests and 113
 assertions. Test with and without bearer authentication against an idle service.
 Run the [Python example](examples/README.md) in SSE and JSONL modes with both flags.
 Postman validates completed responses; pytest separately verifies incremental
@@ -155,10 +161,10 @@ architectures under the supplied version and `latest`. Configure the
 `DOCKER_ACCESS_TOKEN` repository secret first. The published CPU server defaults
 to API mode; CUDA images remain local builds. Dependabot proposes dependency updates.
 
-`tests/test_build_server.py` verifies the Bash helper's builder, platforms, both
+`tests/test_build_server.py` verifies both Bash helpers' builder, platforms, both
 tags, server mode, working directory, input validation, and failure exit codes
 using a fake Docker executable. It never contacts Build Cloud or publishes.
-Run `shellcheck build-server.sh` for shell lint. The Windows batch helper requires
+Run `shellcheck build-server.sh build-all.sh` for shell lint. The Windows batch helpers require
 separate Windows execution; its POSIX tests skip on Windows.
 
 These files require a configured GitHub repository to execute remotely. Local

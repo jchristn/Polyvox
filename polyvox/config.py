@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .errors import ConfigurationError
 
+MAX_CHANNEL_LIMIT = 8
 DEVICES = ("cpu", "cuda", "metal", "rocm", "vulkan", "qualcomm")
 
 
@@ -33,6 +34,9 @@ class Settings:
     diarization_model: str = "models/nemotron-diar.gguf"
     diarization_device: str = "cpu"
     include_audio: bool = False
+    include_words: bool = False
+    per_channel: bool = False
+    max_channels: int = 2
     segment_seconds: float = 8
     diarization_holdback: float = 1.2
     max_audio_bytes: int = 64 * 1024 * 1024
@@ -65,6 +69,8 @@ class Settings:
             if not math.isfinite(value) or value <= 0:
                 raise ConfigurationError(f"{name} must be finite and positive")
 
+        if not 1 <= self.max_channels <= MAX_CHANNEL_LIMIT:
+            raise ConfigurationError(f"max_channels must be between 1 and {MAX_CHANNEL_LIMIT}")
         if not 0 <= self.diarization_holdback <= 10:
             raise ConfigurationError("diarization_holdback must be between 0 and 10 seconds")
         if not 1 <= self.segment_seconds <= 30:
@@ -85,6 +91,9 @@ class Settings:
             "asr_provider": "ASR_PROVIDER",
             "diarization_provider": "DIARIZATION_PROVIDER",
             "include_audio": "INCLUDE_AUDIO",
+            "include_words": "INCLUDE_WORDS",
+            "per_channel": "PER_CHANNEL",
+            "max_channels": "MAX_CHANNELS",
             "segment_seconds": "SEGMENT_SECONDS",
             "diarization_holdback": "DIARIZATION_HOLDBACK",
             "max_audio_bytes": "MAX_AUDIO_BYTES",

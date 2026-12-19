@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Build and push the polyvox server image for the supplied version and latest.
-# Usage: build-server.sh <tag> (initial release: v1.0.0)
+# Usage: build-server.sh <tag> (for example v1.1.0)
 set -euo pipefail
 
 if [ "$#" -ne 1 ] || [ -z "${1:-}" ]; then
     echo "Usage: $(basename "$0") <tag>"
-    echo "Example: $(basename "$0") v1.0.0"
+    echo "Example: $(basename "$0") v1.1.0"
     exit 1
 fi
 if [[ ! "$1" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
@@ -32,3 +32,12 @@ docker buildx build \
     -t "${IMAGE}:${TAG}" \
     -t "${IMAGE}:latest" \
     --push .
+
+# Pull the pushed tags back from Docker Hub to update the local copy.
+echo "Pulling ${IMAGE}:${TAG}..."
+docker pull "${IMAGE}:${TAG}"
+
+echo "Pulling ${IMAGE}:latest..."
+docker pull "${IMAGE}:latest"
+
+echo "Done."

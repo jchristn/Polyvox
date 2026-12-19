@@ -32,10 +32,11 @@ def docker_stub(tmp_path, monkeypatch):
     return log
 
 
-@pytest.mark.parametrize("tag", ["v1.0.0", "v1.2.3-rc1"])
-def test_publishes_both_tags_and_platforms_from_any_directory(tmp_path, docker_stub, tag):
+@pytest.mark.parametrize("script", ["build-server.sh", "build-all.sh"])
+@pytest.mark.parametrize("tag", ["v1.1.0", "v1.2.3-rc1"])
+def test_publishes_both_tags_and_platforms_from_any_directory(tmp_path, docker_stub, tag, script):
     result = subprocess.run(
-        [shutil.which("bash"), str(ROOT / "build-server.sh"), tag],
+        [shutil.which("bash"), str(ROOT / script), tag],
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -56,24 +57,31 @@ def test_publishes_both_tags_and_platforms_from_any_directory(tmp_path, docker_s
     assert args[args.index("--build-arg") + 1] == "API_MODE=true"
     assert args[args.index("-f") + 1] == "dockerfile-cpu"
     assert args[-2:] == ["--push", "."]
+    # The cloud builder only pushes, so both tags are then fetched into the local store.
+    assert [record["args"] for record in records[2:]] == [
+        ["pull", f"jchristn77/polyvox-server:{tag}"],
+        ["pull", "jchristn77/polyvox-server:latest"],
+    ]
 
 
+@pytest.mark.parametrize("script", ["build-server.sh", "build-all.sh"])
 @pytest.mark.parametrize("arguments", [[], ["v1", "extra"], ["invalid/tag"], [""]])
-def test_rejects_invalid_arguments_before_docker(docker_stub, arguments):
+def test_rejects_invalid_arguments_before_docker(docker_stub, arguments, script):
     result = subprocess.run(
-        [shutil.which("bash"), str(ROOT / "build-server.sh"), *arguments], capture_output=True
+        [shutil.which("bash"), str(ROOT / script), *arguments], capture_output=True
     )
     assert result.returncode != 0
     assert not docker_stub.exists()
 
 
-@pytest.mark.parametrize("stage", ["inspect", "build"])
-def test_failure_stops_publication_and_preserves_exit_code(docker_stub, monkeypatch, stage):
+@pytest.mark.parametrize("script", ["build-server.sh", "build-all.sh"])
+@pytest.mark.parametrize("stage", ["inspect", "build", "jchristn77/polyvox-server:latest"])
+def test_failure_stops_publication_and_preserves_exit_code(docker_stub, monkeypatch, stage, script):
     monkeypatch.setenv("DOCKER_TEST_FAIL_AT", stage)
     monkeypatch.setenv("DOCKER_TEST_FAILURE", "17")
     result = subprocess.run(
-        [shutil.which("bash"), str(ROOT / "build-server.sh"), "v1.0.0"], capture_output=True
+        [shutil.which("bash"), str(ROOT / script), "v1.1.0"], capture_output=True
     )
     assert result.returncode == 17
     records = [json.loads(line) for line in docker_stub.read_text().splitlines()]
-    assert len(records) == (1 if stage == "inspect" else 2)
+    assert len(records) == {"inspect": 1, "build": 2}.get(stage, 4)

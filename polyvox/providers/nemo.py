@@ -14,6 +14,8 @@ from . import _abi as abi
 from .base import Turn, Word
 
 SAMPLE_RATE = 16000
+# More than the decoder's chunk plus lookahead (0.24 s) behind a forced endpoint.
+COMMIT_MARGIN = 0.5
 
 
 @functools.lru_cache(maxsize=4)
@@ -91,12 +93,15 @@ def pcm_pointer(samples):
 
 
 class NemoRecognizer:
-    def __init__(self, settings):
+    def __init__(self, settings, shared_model=None):
+        self.settings = settings
         self.lib = runtime(settings.runtime_dir)
         self.device = settings.device
         self.language = settings.language if settings.language != "auto" else "unknown"
-        self.model, self.stream = abi.P(), abi.P()
+        self.owns_model = shared_model is None
+        self.model, self.stream = shared_model or abi.P(), abi.P()
         self.frames = 0
+        self.committed_until = 0.0
         self.endpoint_frames = int(settings.segment_seconds * SAMPLE_RATE)
         self.next_endpoint = self.endpoint_frames
         backend = abi.Backend(gpu=selected_gpu(self.lib, self.device, settings.gpu_device))
@@ -108,7 +113,8 @@ class NemoRecognizer:
             endpointing=c.addressof(endpoint),
         )
         try:
-            check(self.lib, self.lib.asr_create(c.byref(config), c.byref(self.model)))
+            if self.owns_model:
+                check(self.lib, self.lib.asr_create(c.byref(config), c.byref(self.model)))
             options = self.lib.asr_recognition_options_default()
             options.interim_results = False
             options.enable_word_time_offsets = True
@@ -125,6 +131,10 @@ class NemoRecognizer:
         except BaseException:
             self.close()
             raise
+
+    def fork(self):
+        """Open an independent stream on this model; close it before this provider."""
+        return type(self)(self.settings, self.model)
 
     def _drain(self):
         words = []
@@ -162,6 +172,10 @@ class NemoRecognizer:
             # Bound final-caption latency even during speech with no pauses.
             check(self.lib, self.lib.asr_stream_force_endpoint(self.stream))
             self.next_endpoint = self.frames + self.endpoint_frames
+            words = self._drain()
+            # Everything decoded so far is final, including silence without words.
+            self.committed_until = max(0.0, self.frames / SAMPLE_RATE - COMMIT_MARGIN)
+            return words
         return self._drain()
 
     def finish(self):
@@ -172,16 +186,18 @@ class NemoRecognizer:
         if self.stream:
             self.lib.asr_stream_close(self.stream)
             self.stream = abi.P()
-        if self.model:
+        if self.model and self.owns_model:
             self.lib.asr_destroy(self.model)
-            self.model = abi.P()
+        self.model = abi.P()
 
 
 class NemoDiarizer:
-    def __init__(self, settings):
+    def __init__(self, settings, shared_model=None):
+        self.settings = settings
         self.lib = runtime(settings.runtime_dir)
         self.device = settings.diarization_device
-        self.model, self.stream = abi.P(), abi.P()
+        self.owns_model = shared_model is None
+        self.model, self.stream = shared_model or abi.P(), abi.P()
         self.stable_until = 0.0
         # Pinned SDK segmentation can pad/merge/drop recent turns. Cover its
         # default temporal reach (0.511 + 0.296 + 0.229 + 0.079 seconds).
@@ -193,7 +209,8 @@ class NemoDiarizer:
             left_context_frames=-1,
         )
         try:
-            check(self.lib, self.lib.diar_create(c.byref(config), c.byref(self.model)))
+            if self.owns_model:
+                check(self.lib, self.lib.diar_create(c.byref(config), c.byref(self.model)))
             check(self.lib, self.lib.diar_stream_open(self.model, c.byref(self.stream)))
             self.frame_seconds = self.lib.diar_seconds_per_frame(self.model)
             # V2 has a retrospective channel-birth gate whose stable frontier
@@ -207,6 +224,10 @@ class NemoDiarizer:
         except BaseException:
             self.close()
             raise
+
+    def fork(self):
+        """Open an independent stream on this model; close it before this provider."""
+        return type(self)(self.settings, self.model)
 
     def push(self, samples: array):
         check(
@@ -237,6 +258,6 @@ class NemoDiarizer:
         if self.stream:
             self.lib.diar_stream_close(self.stream)
             self.stream = abi.P()
-        if self.model:
+        if self.model and self.owns_model:
             self.lib.diar_destroy(self.model)
-            self.model = abi.P()
+        self.model = abi.P()

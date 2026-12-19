@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "polyvox"
-version = "1.0.0"
+version = "1.1.0"
 description = "Portable, isolated audio transcription with optional speaker diarization"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"

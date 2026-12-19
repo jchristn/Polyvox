@@ -5,6 +5,7 @@ import io
 import json
 import os
 import wave
+from array import array
 from dataclasses import replace
 from pathlib import Path
 
@@ -128,6 +129,93 @@ def test_live_library_emits_combined_segments_before_end_of_audio(tmp_path, samp
         segments.extend(engine.finish())
     assert early, "No combined segment was available before the audio ended"
     validate_segments(segments, True, True)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("fmt", ["json", "jsonl", "sse"])
+def test_real_word_times(tmp_path, sample, fmt):
+    api = create_app(replace(configured(tmp_path), device="cpu")).test_client()
+    with sample.open("rb") as source:
+        response = api.post(
+            f"/transcribe?format={fmt}&include_words=true", data={"file": (source, "jfk.wav")}
+        )
+    if fmt == "json":
+        segments = response.json["segments"]
+    else:
+        events = [
+            json.loads(line.removeprefix("data: "))
+            for line in response.text.splitlines()
+            if line.startswith(("{", "data: "))
+        ]
+        assert events[-1]["type"] == "complete", events
+        segments = [e["segment"] for e in events if e["type"] == "segment"]
+    validate_segments(segments, False, False)
+    for s in segments:
+        assert " ".join(w["text"] for w in s["words"]) == s["text"]
+        assert s["words"][0]["start"] == s["start"] and s["words"][-1]["end"] == s["end"]
+        times = [t for w in s["words"] for t in (w["start"], w["end"])]
+        assert times == sorted(times)
+
+
+def stereo_call(sample, path, lag_seconds=2):
+    """One speaker per channel; the second starts while the first is still talking."""
+    with wave.open(str(sample)) as source:
+        left = array("h", source.readframes(source.getnframes()))
+    silence = array("h", bytes(2 * 16000 * lag_seconds))
+    channels = [left + silence, silence + left]
+    frames = array("h", bytes(4 * len(channels[0])))
+    frames[0::2], frames[1::2] = channels
+    for name, count, data in (
+        ("call.wav", 2, frames),
+        ("left.wav", 1, channels[0]),
+        ("right.wav", 1, channels[1]),
+    ):
+        with wave.open(str(path / name), "wb") as target:
+            target.setnchannels(count)
+            target.setsampwidth(2)
+            target.setframerate(16000)
+            target.writeframes(data.tobytes())
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("diarization", [False, True])
+def test_real_channels_match_isolated_transcripts(tmp_path, sample, diarization):
+    media, work = tmp_path / "media", tmp_path / "work"
+    media.mkdir()
+    work.mkdir()
+    stereo_call(sample, media)
+    service = Transcriber(replace(configured(work), device="cpu", diarization=diarization))
+    options = {"include_words": True, "include_audio": True}
+    result = service.transcribe(media / "call.wav", per_channel=True, **options)
+    segments = result["segments"]
+    assert [s["start"] for s in segments] == sorted(s["start"] for s in segments)
+    for channel, name in enumerate(("left.wav", "right.wav")):
+        own = [
+            {k: v for k, v in s.items() if k != "channel"}
+            for s in segments
+            if s["channel"] == channel
+        ]
+        validate_segments(own, diarization, True)
+        assert own == service.transcribe(media / name, **options)["segments"]
+    first = [s for s in segments if s["channel"] == 0]
+    second = [s for s in segments if s["channel"] == 1]
+    assert any(a["start"] < b["end"] and b["start"] < a["end"] for a in first for b in second)
+    assert not list(work.iterdir())
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("fmt", ["srt", "vtt"])
+def test_real_subtitles(tmp_path, sample, fmt):
+    api = create_app(replace(configured(tmp_path), device="cpu")).test_client()
+    with sample.open("rb") as source:
+        response = api.post(
+            f"/transcribe?format={fmt}&diarization=true", data={"file": (source, "jfk.wav")}
+        )
+    assert response.status_code == 200, response.text
+    assert "SPEAKER_00: " in response.text and "country" in response.text
+    assert response.text.startswith("WEBVTT\n\n1\n" if fmt == "vtt" else "1\n")
+    bad = api.post(f"/transcribe?format={fmt}", data={"file": (io.BytesIO(b"broken"), "x.wav")})
+    assert bad.status_code == 422 and bad.json["error"] == "invalid_media"
 
 
 @pytest.mark.hardware

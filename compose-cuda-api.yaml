@@ -14,6 +14,9 @@ services:
       DIARIZATION: ${DIARIZATION:-false}
       DIARIZATION_MODEL: ${DIARIZATION_MODEL:-/models/nemotron-diar.gguf}
       INCLUDE_AUDIO: ${INCLUDE_AUDIO:-false}
+      INCLUDE_WORDS: ${INCLUDE_WORDS:-false}
+      PER_CHANNEL: ${PER_CHANNEL:-false}
+      MAX_CHANNELS: ${MAX_CHANNELS:-2}
       MODEL_PATH: ${MODEL_PATH:-/models/nemotron-asr.gguf}
       JOB_TIMEOUT: ${JOB_TIMEOUT:-3600}
       MAX_DURATION: ${MAX_DURATION:-7200}

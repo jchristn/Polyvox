@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .config import DEVICES, Settings, boolean
 from .errors import TranscriberError
-from .output import write_output
+from .output import validate_output, write_output
 from .service import TranscriptionService
 
 
@@ -19,10 +19,24 @@ def parser():
     result.add_argument("--input")
     result.add_argument("--output-json")
     result.add_argument("--output-txt")
+    result.add_argument("--output-srt", help="Write SubRip subtitles")
+    result.add_argument("--output-vtt", help="Write WebVTT subtitles")
     result.add_argument("--device", choices=DEVICES)
     result.add_argument("--model", dest="model_path")
     result.add_argument("--diarize", action=argparse.BooleanOptionalAction, default=None)
     result.add_argument("--include-audio", action=argparse.BooleanOptionalAction, default=None)
+    result.add_argument(
+        "--include-words",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Add word times to JSON segments",
+    )
+    result.add_argument(
+        "--per-channel",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Transcribe each audio channel separately",
+    )
     result.add_argument("--diarization-model")
     result.add_argument("--runtime-dir")
     result.add_argument("--doctor", action="store_true", help="Check local prerequisites")
@@ -70,6 +84,8 @@ def main(argv=None):
                 "diarization_model",
                 "runtime_dir",
                 "include_audio",
+                "include_words",
+                "per_channel",
             )
             if getattr(args, name) is not None
         }
@@ -88,18 +104,30 @@ def main(argv=None):
                 )
             )
             return 0
-        if not all((args.input, args.output_json, args.output_txt)):
-            raise ValueError("--input, --output-json, and --output-txt are required")
+        subtitles = args.output_srt is not None or args.output_vtt is not None
+        if not args.input or not (subtitles or (args.output_json and args.output_txt)):
+            raise ValueError(
+                "--input, --output-json, and --output-txt are required; "
+                "--output-srt or --output-vtt can replace the two output files"
+            )
+        outputs = [args.output_json, args.output_txt, args.output_srt, args.output_vtt]
+        if "" in outputs:
+            raise ValueError("Output paths must not be empty")
+        if args.output_json is None:
+            # Clips and word times need a structured file to carry them.
+            validate_output("text" if args.output_txt else "srt", settings)
         source = Path(args.input)
         if not source.is_file():
             raise ValueError(f"Input is not a file: {source}")
         if source.stat().st_size > settings.max_upload_bytes:
             raise ValueError("Input exceeds MAX_UPLOAD_BYTES")
-        targets = [Path(args.output_json).resolve(), Path(args.output_txt).resolve()]
-        if source.resolve() in targets or targets[0] == targets[1]:
-            raise ValueError("Input, JSON output, and text output must be distinct files")
-        result = TranscriptionService(settings).transcribe(source)
-        write_output(result, args.output_json, args.output_txt)
+        targets = [Path(path).resolve() for path in outputs if path is not None]
+        if source.resolve() in targets or len(set(targets)) != len(targets):
+            raise ValueError("Input and output paths must be distinct files")
+        # Subtitles need word times even when the JSON output should omit them.
+        job = replace(settings, include_words=settings.include_words or subtitles)
+        result = TranscriptionService(job).transcribe(source)
+        write_output(result, *outputs, json_words=settings.include_words)
         return 0
     except (TranscriberError, ValueError, OSError) as exc:
         logging.error("%s", exc)

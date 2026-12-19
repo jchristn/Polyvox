@@ -22,13 +22,19 @@ VARIABLES = [
         "tests/fixtures/jfk.wav",
         "Your audio/video file, relative to Postman's working directory.",
     ),
-    ("output_format", "json", "Configured request output: text, json, jsonl, or sse."),
+    ("output_format", "json", "Configured output: text, json, jsonl, sse, srt, or vtt."),
     ("diarization", "true", "Enable session-local speaker labels in editable requests."),
     (
         "include_audio",
         "false",
-        "Include base64 WAV clips in structured output; text requires false.",
+        "Include base64 WAV clips in structured output; text, srt, and vtt require false.",
     ),
+    (
+        "include_words",
+        "false",
+        "Include word times in structured output; text, srt, and vtt require false.",
+    ),
+    ("per_channel", "false", "Transcribe each audio channel separately."),
     ("fixture_audio_file", "tests/fixtures/jfk.wav", "Known speech fixture for acceptance tests."),
     ("invalid_audio_file", "openapi.yaml", "Intentionally invalid media file for error tests."),
     (
@@ -66,6 +72,10 @@ pm.test("Complete, finalized output", () => {
     segments = emitted.map(e => e.segment);
     metadata = complete.metadata;
     pm.expect(complete.segment_count).to.eql(segments.length);
+  } else if (contentType.includes("application/x-subrip") || contentType.includes("text/vtt")) {
+    if (contentType.includes("text/vtt")) pm.expect(text).to.match(/^WEBVTT\n\n/);
+    pm.expect(text === "" || text.endsWith("\n\n")).to.eql(true);
+    return;
   } else {
     pm.expect(contentType).to.include("text/plain");
     pm.expect(text).to.match(/# complete\n$/);
@@ -87,6 +97,12 @@ pm.test("Complete, finalized output", () => {
       pm.expect(s.audio.channels).to.eql(1);
       pm.expect(s.audio.data).to.match(/^UklGR/);
     } else pm.expect(s).not.to.have.property("audio");
+    if (metadata.include_words) {
+      pm.expect(s.words.map(w => w.text).join(" ")).to.eql(s.text);
+    } else pm.expect(s).not.to.have.property("words");
+    if (metadata.per_channel) {
+      pm.expect(s.channel).to.be.within(0, metadata.channels - 1);
+    } else pm.expect(s).not.to.have.property("channel");
   });
 });
 """.strip()
@@ -184,6 +200,9 @@ def acceptance_description(slug, request):
         ),
         "missing-file": "Deliberately omits the multipart file. Expect 400.",
         "invalid-format": "Uses an unsupported format. Expect 400 before inference.",
+        "invalid-srt-words": (
+            "Requests word times with SRT, which cannot carry them. Expect 400 before inference."
+        ),
         "invalid-media": (
             "Uploads invalid_audio_file, which must not be audio/video. Full JSON "
             "processing should return HTTP 422."
@@ -220,7 +239,7 @@ def acceptance_description(slug, request):
             )
             + (
                 "Use **Transcribe your audio** for requests controlled by "
-                "output_format, diarization, and include_audio. "
+                "output_format and the option variables. "
             )
             + "Requests run real inference; run sequentially on a test instance."
         )
@@ -274,6 +293,15 @@ def example_response(request, fmt, include_audio=False):
             f"{segment['text']}\n# complete\n"
         )
         content_type = "text/plain; charset=utf-8"
+    elif fmt in ("srt", "vtt"):
+        times = [f"00:00:{segment[key]:06.3f}" for key in ("start", "end")]
+        body = f"1\n{' --> '.join(times)}\n{segment['speaker']}: {segment['text']}\n\n"
+        content_type = "text/vtt; charset=utf-8"
+        if fmt == "vtt":
+            body = "WEBVTT\n\n" + body
+        else:
+            body = body.replace(".", ",")
+            content_type = "application/x-subrip; charset=utf-8"
     elif fmt == "sse":
         body = "".join(
             f"event: {e['type']}\ndata: {json.dumps(e, separators=(',', ':'))}\n\n" for e in events
@@ -287,6 +315,8 @@ def example_response(request, fmt, include_audio=False):
         .replace("{{output_format}}", fmt)
         .replace("{{diarization}}", "true")
         .replace("{{include_audio}}", str(include_audio).lower())
+        .replace("{{include_words}}", "false")
+        .replace("{{per_channel}}", "false")
     )
     return {
         "name": f"200 / {fmt.upper()} / single-segment excerpt"
@@ -305,11 +335,12 @@ def example_response(request, fmt, include_audio=False):
 
 
 def interactive(name, fmt, *, body_options=False):
+    unstructured = fmt in ("text", "srt", "vtt")
     options = [
         {
             "key": "format",
             "value": fmt,
-            "description": "text, json, jsonl, or sse; text cannot include audio.",
+            "description": "text, json, jsonl, sse, srt, or vtt.",
         },
         {
             "key": "diarization",
@@ -318,8 +349,18 @@ def interactive(name, fmt, *, body_options=False):
         },
         {
             "key": "include_audio",
-            "value": "false" if fmt == "text" else "{{include_audio}}",
+            "value": "false" if unstructured else "{{include_audio}}",
             "description": "Base64 PCM16 WAV clips in structured segments.",
+        },
+        {
+            "key": "include_words",
+            "value": "false" if unstructured else "{{include_words}}",
+            "description": "Word text, start, and end in structured segments.",
+        },
+        {
+            "key": "per_channel",
+            "value": "{{per_channel}}",
+            "description": "Transcribe channels separately; adds channel to each segment.",
         },
     ]
     raw = "{{base_url}}/transcribe"
@@ -351,8 +392,9 @@ def interactive(name, fmt, *, body_options=False):
             else "Options are query parameters; do not repeat them in the body. "
         )
         + (
-            "Set `{{diarization}}` and `{{include_audio}}` independently. The text "
-            "request fixes audio to false. "
+            "Set `{{diarization}}`, `{{include_audio}}`, `{{include_words}}`, and "
+            "`{{per_channel}}` independently. The text, SRT, and VTT requests fix audio "
+            "and word times to false. "
         )
         + (
             "The configured-output request uses `{{output_format}}`; named format "
@@ -363,6 +405,7 @@ def interactive(name, fmt, *, body_options=False):
             "optional audio contains a complete base64 WAV. "
         )
         + "Streams succeed only with complete (or # complete for text), even after HTTP 200. "
+        + "SRT and VTT are sent only when complete; failures use HTTP error statuses. "
         + (
             "Tests validate the contract without assuming your audio contains "
             "English or particular words. "
@@ -400,7 +443,7 @@ def build():
     collection = {
         "info": {
             "_postman_id": identity("collection"),
-            "name": "Polyvox API v1.0.0",
+            "name": "Polyvox API v1.1.0",
             "description": (POSTMAN / "DOCUMENTATION.md").read_text(),
             "schema": SCHEMA,
         },
@@ -431,12 +474,14 @@ def build():
                     interactive("Text captions", "text"),
                     interactive("SSE events", "sse"),
                     interactive("JSONL events", "jsonl"),
+                    interactive("SRT subtitles", "srt"),
+                    interactive("WebVTT subtitles", "vtt"),
                 ],
             },
             {
                 "name": "Acceptance suite",
                 "description": (
-                    "21 fixed scenarios. Run sequentially against an idle test server using"
+                    "26 fixed scenarios. Run sequentially against an idle test server using"
                     " the known fixture. Error responses are intentional. This folder calls"
                     " /clear-models and performs real inference."
                 ),
@@ -457,7 +502,7 @@ def build():
             for k, v, _ in VARIABLES
         ],
         "_postman_variable_scope": "environment",
-        "_postman_exported_using": "Polyvox 1.0.0",
+        "_postman_exported_using": "Polyvox 1.1.0",
     }
     return {
         "Polyvox.postman_collection.json": collection,

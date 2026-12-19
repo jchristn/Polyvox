@@ -114,3 +114,35 @@ def test_server_identity_on_success_application_error_and_server_rejection(setti
 
     monkeypatch.setattr("waitress.serve", serve)
     assert main([]) == 0
+
+
+def test_cli_subtitles_words_and_channels(settings, result, tmp_path, monkeypatch):
+    monkeypatch.delenv("API_MODE", raising=False)
+    result["segments"][0]["words"] = [{"text": "Hello", "start": 0.0, "end": 1.0}]
+    result["metadata"]["include_words"] = True
+    seen = []
+
+    def transcribe(self, source):
+        seen.append((self.settings.include_words, self.settings.per_channel))
+        return result
+
+    monkeypatch.setattr(TranscriptionService, "transcribe", transcribe)
+    source = tmp_path / "audio.wav"
+    source.write_bytes(b"audio")
+    srt, vtt, out, txt = (tmp_path / f"o.{e}" for e in ("srt", "vtt", "json", "txt"))
+    base = ["--input", str(source), "--output-srt", str(srt)]
+    assert main([*base, "--output-vtt", str(vtt), "--per-channel"]) == 0
+    assert srt.read_text().startswith("1\n00:00:00,000 --> ")
+    assert vtt.read_text().startswith("WEBVTT\n\n")
+    full = [*base, "--output-json", str(out), "--output-txt", str(txt)]
+    assert main(full) == 0
+    assert "words" not in json.loads(out.read_text())["segments"][0]
+    assert main([*full, "--include-words"]) == 0
+    assert json.loads(out.read_text()) == result
+    assert seen == [(True, True), (True, False), (True, False)]
+    # Nothing in the requested files could carry these.
+    for flag in ("--include-words", "--include-audio"):
+        assert main([*base, flag]) == 1
+    assert main([*base, "--output-vtt", str(srt)]) == 1
+    assert main(["--input", str(source), "--output-json", str(out)]) == 1
+    assert len(seen) == 3

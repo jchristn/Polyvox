@@ -18,6 +18,7 @@ from .errors import (
     InvalidMedia,
     TranscriberError,
 )
+from .output import SUBTITLES, validate_output
 from .pipeline import remaining
 from .process import JobCancelled, run_command
 
@@ -97,9 +98,16 @@ class TranscriptionService:
         if self.snapshot()["circuit_open"]:
             raise Busy("Backend cooling down after repeated failures")
 
-    def options(self, *, diarization=None, include_audio=None):
+    def options(
+        self, *, diarization=None, include_audio=None, include_words=None, per_channel=None
+    ):
         updates = {}
-        for name, value in (("diarization", diarization), ("include_audio", include_audio)):
+        for name, value in (
+            ("diarization", diarization),
+            ("include_audio", include_audio),
+            ("include_words", include_words),
+            ("per_channel", per_channel),
+        ):
             if value is not None:
                 if not isinstance(value, bool):
                     raise ValueError(f"{name} must be a boolean")
@@ -107,7 +115,15 @@ class TranscriptionService:
         return replace(self.settings, **updates)
 
     def stream(
-        self, source, *, diarization=None, include_audio=None, request_id=None, cleanup=None
+        self,
+        source,
+        *,
+        diarization=None,
+        include_audio=None,
+        include_words=None,
+        per_channel=None,
+        request_id=None,
+        cleanup=None,
     ):
         from .events import EventStream
 
@@ -116,15 +132,39 @@ class TranscriptionService:
             Path(source),
             diarization=diarization,
             include_audio=include_audio,
+            include_words=include_words,
+            per_channel=per_channel,
             request_id=request_id,
             cleanup=cleanup,
         )
 
+    def subtitles(self, source, output_format, **options) -> str:
+        """Return complete SRT or VTT text; failures raise, never a partial document."""
+        if output_format not in SUBTITLES:
+            raise ValueError("Subtitle format must be srt or vtt")
+        validate_output(output_format, self.options(**options))
+        # Word times place cue boundaries; they are not part of the subtitle output.
+        options.update(include_audio=False, include_words=True)
+        return SUBTITLES[output_format](self.transcribe(source, **options))
+
     def transcribe(
-        self, source: Path, *, emit=None, cancel=None, diarization=None, include_audio=None
+        self,
+        source: Path,
+        *,
+        emit=None,
+        cancel=None,
+        diarization=None,
+        include_audio=None,
+        include_words=None,
+        per_channel=None,
     ) -> dict:
         source = Path(source)
-        settings = self.options(diarization=diarization, include_audio=include_audio)
+        settings = self.options(
+            diarization=diarization,
+            include_audio=include_audio,
+            include_words=include_words,
+            per_channel=per_channel,
+        )
         self.check_ready(settings)
         if not self._slots.acquire(blocking=False):
             raise Busy("Transcriber is at capacity; retry later")

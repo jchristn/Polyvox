@@ -1,9 +1,10 @@
 openapi: 3.1.0
 info:
   title: polyvox
-  version: 1.0.0
+  version: 1.1.0
   description: Single-pass streaming ASR and optional diarization. Text, full JSON,
-    JSONL, and SSE outputs share one engine. Optional inline WAV audio clips. Bearer
+    JSONL, SSE, SRT, and WebVTT outputs share one engine. Optional word times, per-channel
+    transcription, and inline WAV audio clips. Bearer
     authentication applies when API_TOKEN is configured.
 servers:
 - url: http://localhost:8000
@@ -51,9 +52,12 @@ paths:
           - json
           - jsonl
           - sse
+          - srt
+          - vtt
           default: text
         description: text is a plain-text stream; json is the completed transcript;
-          jsonl and sse contain events.
+          jsonl and sse contain events; srt and vtt are complete subtitle files, sent
+          only after the whole job succeeds.
       - name: diarization
         in: query
         schema:
@@ -63,7 +67,21 @@ paths:
         in: query
         schema:
           type: boolean
-        description: Include base64 WAV in each segment; unavailable for text.
+        description: Include base64 WAV in each segment; unavailable for text, srt,
+          and vtt.
+      - name: include_words
+        in: query
+        schema:
+          type: boolean
+        description: Include each word's text, start, and end in every segment; unavailable
+          for text, srt, and vtt.
+      - name: per_channel
+        in: query
+        schema:
+          type: boolean
+        description: Transcribe each audio channel separately and identify it on every
+          segment. Combined channel duration counts against MAX_DURATION; more than
+          MAX_CHANNELS channels returns 422.
       requestBody:
         required: true
         content:
@@ -81,6 +99,10 @@ paths:
                   type: boolean
                 include_audio:
                   type: boolean
+                include_words:
+                  type: boolean
+                per_channel:
+                  type: boolean
       responses:
         '200':
           description: Selected output format. Streaming responses may terminate with
@@ -92,6 +114,24 @@ paths:
               example: |
                 [0.0-1.0 SPEAKER_00] Hello
                 # complete
+            application/x-subrip:
+              schema:
+                type: string
+              example: |+
+                1
+                00:00:00,000 --> 00:00:01,000
+                SPEAKER_00: Hello
+
+            text/vtt:
+              schema:
+                type: string
+              example: |+
+                WEBVTT
+
+                1
+                00:00:00.000 --> 00:00:01.000
+                SPEAKER_00: Hello
+
             application/json:
               schema:
                 $ref: '#/components/schemas/Transcript'
@@ -117,7 +157,8 @@ paths:
           description: Body exceeds MAX_UPLOAD_BYTES; server-level rejection may not
             use JSON
         '422':
-          description: Invalid media, missing audio stream, or duration exceeds MAX_DURATION
+          description: Invalid media, missing audio stream, too many channels, or
+            duration exceeds MAX_DURATION
           content:
             application/json:
               schema:
@@ -136,10 +177,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-      description: Upload multipart file and optionally format, diarization, and include_audio
-        in the query OR multipart body. Duplicate options are rejected. Text/JSONL/SSE
+      description: Upload multipart file and optionally format, diarization, include_audio,
+        include_words, and per_channel in the query OR multipart body. Duplicate options are rejected. Text/JSONL/SSE
         stream finalized combined segments once each; full JSON collects the same
-        segments. Audio is optional base64 WAV and is rejected for text. The entire
+        segments. SRT and VTT are buffered, so failures are HTTP errors rather than
+        truncated files. Audio and word times are rejected for text, srt, and vtt. The entire
         upload is decoded before the resident streaming engine processes it. Errors
         after streaming headers are terminal error records inside HTTP 200. No replay
         or resume.
@@ -255,8 +297,35 @@ components:
           type: string
         speaker:
           type: string
+        channel:
+          type: integer
+          minimum: 0
+          description: Zero-based source channel. Present only with per_channel. Speaker
+            labels are local to a channel, so identify a speaker by channel and speaker.
+        words:
+          type: array
+          description: Present only with include_words, in spoken order.
+          items:
+            $ref: '#/components/schemas/Word'
         audio:
           $ref: '#/components/schemas/Audio'
+    Word:
+      type: object
+      required:
+      - text
+      - start
+      - end
+      properties:
+        text:
+          type: string
+        start:
+          type: number
+          minimum: 0
+          description: Start time in seconds on the recording's clock.
+        end:
+          type: number
+          minimum: 0
+          description: End time in seconds, at least start.
     Metadata:
       type: object
       required:
@@ -304,6 +373,22 @@ components:
           type: boolean
         include_audio:
           type: boolean
+        include_words:
+          const: true
+          description: Present only when word times were requested.
+        per_channel:
+          const: true
+          description: Present only when channels were transcribed separately.
+        channels:
+          type: integer
+          minimum: 1
+          maximum: 8
+          description: Channels transcribed. Present only with per_channel.
+        channel_languages:
+          type: array
+          items:
+            type: string
+          description: Detected language by channel index. Present only with per_channel.
         alignment:
           const: word-timestamps
         single_pass:
@@ -455,11 +540,12 @@ components:
           type: string
           contentEncoding: base64
           description: PCM16 LE mono WAV of the normalized source over [start,end).
-            May contain overlapping voices; not speaker-separated.
+            May contain overlapping voices; not speaker-separated. With per_channel,
+            it contains only the segment's channel.
   responses:
     InvalidRequest:
-      description: Missing/empty upload, invalid or duplicate option, or audio requested
-        with text.
+      description: Missing/empty upload, invalid or duplicate option, or audio or word
+        times requested with text, srt, or vtt.
       content:
         application/json:
           schema:

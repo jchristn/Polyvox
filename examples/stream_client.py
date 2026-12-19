@@ -43,6 +43,8 @@ def transcribe_events(
     *,
     diarization=False,
     include_audio=False,
+    include_words=False,
+    per_channel=False,
 ):
     if output_format not in {"sse", "jsonl"}:
         raise ValueError("Streaming format must be sse or jsonl")
@@ -74,7 +76,11 @@ def transcribe_events(
         + "&diarization="
         + str(diarization).lower()
         + "&include_audio="
-        + str(include_audio).lower(),
+        + str(include_audio).lower()
+        + "&include_words="
+        + str(include_words).lower()
+        + "&per_channel="
+        + str(per_channel).lower(),
         data=body(),
         headers=headers,
         method="POST",
@@ -91,6 +97,8 @@ def main():
     parser.add_argument("--format", choices=("sse", "jsonl"), default="sse")
     parser.add_argument("--diarization", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--include-audio", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--include-words", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--per-channel", action=argparse.BooleanOptionalAction, default=False)
     args = parser.parse_args()
     try:
         for event in transcribe_events(
@@ -100,6 +108,8 @@ def main():
             os.getenv("API_TOKEN", ""),
             diarization=args.diarization,
             include_audio=args.include_audio,
+            include_words=args.include_words,
+            per_channel=args.per_channel,
         ):
             print(json.dumps(event, ensure_ascii=False), flush=True)
     except (OSError, ValueError, RuntimeError) as exc:

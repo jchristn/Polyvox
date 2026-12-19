@@ -28,9 +28,11 @@ Postman syntax is `{{variable}}` with double braces. The environment supplies:
 | `base_url` | Local, staging, or production service origin |
 | `api_token` | Service bearer token; empty for an unauthenticated server |
 | `audio_file` | File for your editable transcription requests |
-| `output_format` | `text`, `json`, `jsonl`, or `sse` for the configured-output request |
+| `output_format` | `text`, `json`, `jsonl`, `sse`, `srt`, or `vtt` for the configured-output request |
 | `diarization` | `true` / `false` for speaker labels |
-| `include_audio` | `true` / `false` for base64 WAV clips; text forces false |
+| `include_audio` | `true` / `false` for base64 WAV clips; text and subtitles force false |
+| `include_words` | `true` / `false` for word times; text and subtitles force false |
+| `per_channel` | `true` / `false` to transcribe each channel separately |
 | `fixture_audio_file` | Known speech input for regression checks |
 | `invalid_audio_file` | Intentionally invalid input for error checks |
 | `expected_text` | Expected fixture word in regression checks |
@@ -41,9 +43,9 @@ Use local/private values for credentials and do not re-export real tokens.
 If the app asks you to reselect a local file, use the file picker. Selecting a
 file can replace its variable with a fixed path in that request.
 
-The collection has **30 requests** in three folders: **Service status**,
+The collection has **37 requests** in three folders: **Service status**,
 **Transcribe your audio**, and **Acceptance suite**. The first two are for everyday
-use. The 21 acceptance scenarios preserve their option combinations to test the
+use. The 26 acceptance scenarios preserve their option combinations to test the
 contract independently of your exploratory settings. They perform real inference
 and call `/clear-models`, so run them sequentially on an idle test instance.
 
@@ -60,14 +62,15 @@ From the project root, with the service running:
 ```bash
 postman collection run postman/Polyvox.postman_collection.json \
   --environment postman/Polyvox.local.postman_environment.json \
-  --working-dir . --no-insecure-file-read \
+  --working-dir "$PWD" --no-insecure-file-read \
   --timeout-request 120000 --no-report-events
 ```
 
+Use an absolute working directory: some CLI versions send empty uploads for `.`.
 Override a value with `--env-var base_url=http://127.0.0.1:8001` if needed.
-A full run expects **30 requests and 129 passing assertions**.
+A full run expects **37 requests and 157 passing assertions**.
 Run only the fixed checks with `-i 'Acceptance suite'`. Their expected result is
-21 requests and 93 passing assertions. Repeat with and without server/token
+26 requests and 113 passing assertions. Repeat with and without server/token
 authentication. Intentional 400/401/422 responses pass when correctly asserted.
 Postman validates the completed stream; pytest separately checks incremental
 emission, cancellation, and backpressure. No cloud publication is required.

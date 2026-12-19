@@ -1,0 +1,37 @@
+$kind: http-request
+order: 22000
+method: POST
+url: '{{base_url}}/transcribe?format=json&include_words=true'
+queryParams:
+- key: format
+  value: json
+- key: include_words
+  value: 'true'
+body:
+  type: formdata
+  content:
+  - key: file
+    type: file
+    src: tests/fixtures/jfk.wav
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    pm.test("Every segment carries its ordered word times", () => {
+      const body = pm.response.json();
+      pm.expect(body.metadata.include_words).to.eql(true);
+      pm.expect(body.segments).to.be.an("array").that.is.not.empty;
+      for (const segment of body.segments) {
+        pm.expect(segment.words.map(w => w.text).join(" ")).to.eql(segment.text);
+        let previous = segment.start;
+        for (const word of segment.words) {
+          pm.expect(word.start).to.be.at.least(previous);
+          pm.expect(word.end).to.be.at.least(word.start);
+          previous = word.end;
+        }
+        pm.expect(previous).to.eql(segment.end);
+      }
+      pm.expect(body.segments.map(s => s.text).join(" ").toLowerCase()).to.include("country");
+    });
+name: JSON / word times

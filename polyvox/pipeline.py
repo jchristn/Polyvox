@@ -7,7 +7,7 @@ import wave
 from pathlib import Path
 
 from .config import Settings
-from .engine import CHUNK_FRAMES, Engine
+from .engine import CHUNK_FRAMES, ChannelEngine, Engine
 from .errors import BackendFailure, InvalidMedia, JobTimeout
 from .process import run_command
 
@@ -23,6 +23,7 @@ def remaining(deadline: float) -> float:
 
 
 def decode_audio(source: Path, target: Path, settings: Settings, deadline: float):
+    """Normalize to 16 kHz PCM16: mono, or every source channel with per_channel."""
     restrictions = ["-protocol_whitelist", "file,pipe", "-format_whitelist", FORMATS]
     try:
         raw = run_command(
@@ -31,17 +32,32 @@ def decode_audio(source: Path, target: Path, settings: Settings, deadline: float
                 "-v",
                 "error",
                 *restrictions,
+                *(["-select_streams", "a:0"] if settings.per_channel else []),
                 "-show_entries",
-                "format=duration",
+                "format=duration" + (":stream=channels" if settings.per_channel else ""),
                 "-of",
                 "json",
                 str(source),
             ],
             min(30, remaining(deadline)),
         )
-        duration = float(json.loads(raw).get("format", {}).get("duration", 0))
-        if not math.isfinite(duration) or duration > settings.max_duration:
-            raise InvalidMedia("Audio exceeds MAX_DURATION")
+        probe = json.loads(raw)
+        duration = float(probe.get("format", {}).get("duration", 0))
+        channels = 1
+        if settings.per_channel:
+            channels = int((probe.get("streams") or [{}])[0].get("channels", 0))
+            if channels < 1:
+                raise InvalidMedia("Cannot decode a supported audio stream")
+            if channels > settings.max_channels:
+                raise InvalidMedia(
+                    f"Audio has {channels} channels; "
+                    f"MAX_CHANNELS allows at most {settings.max_channels}"
+                )
+        # Each channel is transcribed, so the limit covers their combined duration.
+        limit = settings.max_duration / channels
+        subject = "Combined channel audio" if channels > 1 else "Audio"
+        if not math.isfinite(duration) or duration > limit:
+            raise InvalidMedia(f"{subject} exceeds MAX_DURATION")
         run_command(
             [
                 settings.ffmpeg_bin,
@@ -56,11 +72,11 @@ def decode_audio(source: Path, target: Path, settings: Settings, deadline: float
                 "0:a:0",
                 "-vn",
                 "-t",
-                str(settings.max_duration + 1),
+                str(limit + 1),
                 "-ar",
                 "16000",
                 "-ac",
-                "1",
+                str(channels),
                 "-c:a",
                 "pcm_s16le",
                 str(target),
@@ -69,8 +85,8 @@ def decode_audio(source: Path, target: Path, settings: Settings, deadline: float
         )
         with wave.open(str(target), "rb") as audio:
             seconds = audio.getnframes() / audio.getframerate()
-        if seconds <= 0 or seconds > settings.max_duration:
-            raise InvalidMedia("Audio is empty or exceeds MAX_DURATION")
+        if seconds <= 0 or seconds > limit:
+            raise InvalidMedia(f"{subject} is empty or exceeds MAX_DURATION")
     except (BackendFailure, ValueError, wave.Error, KeyError) as exc:
         raise InvalidMedia("Cannot decode a supported audio stream") from exc
 
@@ -82,7 +98,12 @@ def transcribe(source: Path, directory: Path, settings: Settings, emit=None) -> 
     segments = []
     count = 0
     # Full JSON collects results; event streams retain only bounded pending words/audio.
-    with Engine(settings) as engine, wave.open(str(audio), "rb") as decoded:
+    with (
+        wave.open(str(audio), "rb") as decoded,
+        ChannelEngine(settings, channels=decoded.getnchannels())
+        if settings.per_channel
+        else Engine(settings) as engine,
+    ):
 
         def publish(batch):
             nonlocal count
@@ -101,6 +122,6 @@ def transcribe(source: Path, directory: Path, settings: Settings, emit=None) -> 
         return {
             "segments": segments,
             "segment_count": count,
-            "language": engine.asr.language,
+            "language": engine.language,
             "metadata": engine.metadata,
         }

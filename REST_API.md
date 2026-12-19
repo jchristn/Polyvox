@@ -1,4 +1,4 @@
-# REST API — v1.0.0
+# REST API — v1.1.0
 
 The machine-readable contract is [openapi.yaml](openapi.yaml). Start with
 `API_MODE=true uv run --no-sync polyvox`. Native default address:
@@ -25,13 +25,16 @@ locations, returns 400. JSON request bodies are not accepted for file uploads.
 
 | Option | Values | Default |
 | --- | --- | --- |
-| `format` | `text`, `json`, `jsonl`, `sse` | `text` |
+| `format` | `text`, `json`, `jsonl`, `sse`, `srt`, `vtt` | `text` |
 | `diarization` | boolean | server `DIARIZATION` (false) |
 | `include_audio` | boolean | server `INCLUDE_AUDIO` (false) |
+| `include_words` | boolean | server `INCLUDE_WORDS` (false) |
+| `per_channel` | boolean | server `PER_CHANNEL` (false) |
 
 Booleans accept true/false, 1/0, yes/no, case-insensitively. Invalid values return
-400. Audio is available only in JSON/JSONL/SSE; text with audio enabled returns
-400. Options apply to that request without changing server defaults.
+400. Audio and word times are available only in JSON/JSONL/SSE; enabling either
+with `text`, `srt`, or `vtt` returns 400. A server default counts as enabled, so
+send an explicit `false` to use those formats on such a server. Options apply to that request without changing server defaults.
 
 ```bash
 curl -N -F 'file=@recording.wav' \
@@ -76,6 +79,87 @@ disabled, `audio` is absent. Output base64 audio is capped across the job by
 approximately one third to binary size. Large clips also affect proxy/client
 buffer limits.
 
+### Word times
+
+With `include_words=true`, each segment also contains its words in spoken order.
+Times are seconds on the same clock as the segment and stay within it:
+
+```json
+{
+  "start": 0.96, "end": 1.6, "len": 0.64, "text": "And so", "speaker": "UNKNOWN",
+  "words": [
+    {"text": "And", "start": 0.96, "end": 1.2},
+    {"text": "so", "start": 1.28, "end": 1.6}
+  ]
+}
+```
+
+The segment `text` is the words joined by spaces. Precision follows the model;
+the default recognizer reports times in 80 ms steps. `words` is absent unless
+requested, and metadata then also contains `include_words: true`.
+
+## Per-channel transcription
+
+By default all channels are mixed to mono, which can lose words when people talk
+at once. With `per_channel=true`, each channel of the first audio stream is
+transcribed separately on one shared clock:
+
+```json
+{"channel": 0, "start": 4.08, "end": 4.72, "len": 0.64, "text": "ask not", "speaker": "UNKNOWN"}
+{"channel": 1, "start": 4.24, "end": 8.0, "len": 3.76, "text": "The weather was pleasant", "speaker": "UNKNOWN"}
+```
+
+- Every segment has a zero-based `channel`, in the source file's channel order.
+- Segments from all channels arrive in `start` order. Speech at the same time on
+  two channels stays in two segments whose times overlap.
+- A segment is held until no other channel can still produce an earlier one. With
+  the default recognizer a silent channel adds at most about `SEGMENT_SECONDS` of audio.
+- Metadata adds `per_channel`, `channels`, and `channel_languages` (one entry per
+  channel). The top-level `language` is the first channel's detected language.
+
+| Combined with | Behavior |
+| --- | --- |
+| `diarization` | Runs separately in each channel. Labels are local to a channel: `SPEAKER_00` on channel 0 and on channel 1 are different people. Identify a speaker by `channel` and `speaker` together. Not needed when each channel has one speaker. |
+| `include_audio` | Each clip contains only its segment's channel. `MAX_AUDIO_BYTES` covers all channels together. |
+| `include_words` | Word times use the shared clock. |
+| Mono input | Succeeds with one channel, numbered 0. |
+| `text`, `srt`, `vtt` | Each line or cue names its channel, for example `CH1`. |
+
+Every channel is inference work. `MAX_DURATION` therefore limits duration
+multiplied by channels: at the default 7200 s, a stereo file can run one hour.
+`JOB_TIMEOUT` covers all channels together, and channels run one after another, so
+expect roughly the processing time of one mono file per channel. The default
+models are loaded once and shared, so extra channels need little more memory.
+Files with more than `MAX_CHANNELS` channels (default 2, at most 8) return 422;
+channels are never dropped silently. Recordings that store speakers as separate
+audio *streams* rather than channels are not supported; only the first is read.
+
+## SRT and VTT
+
+`application/x-subrip; charset=utf-8` and `text/vtt; charset=utf-8`:
+
+```text
+1
+00:00:00,960 --> 00:00:02,560
+SPEAKER_00: And so my fellow Americans
+
+```
+
+Neither format can mark a file as complete, so the service finishes the job before
+sending anything. HTTP 200 means the file is whole; any failure is a JSON error
+with the statuses below. These formats are not incremental.
+
+- Long segments are split at word boundaries using word times. Cues have at most
+  two lines of 42 characters and cover at most 7 seconds of speech. A single word
+  longer than a line is not broken.
+- Cues start exactly when their first word starts. Very short cues stay up for one
+  second, or until the same channel's next cue.
+- Speaker labels appear on every cue when diarization is on, channel labels when
+  `per_channel` is on (`CH0 SPEAKER_00: ...`). Cues from different channels can overlap.
+- VTT escapes `&`, `<`, and `>`. SRT has no escape syntax, so an invisible
+  zero-width space stops players from reading speech as markup or timing.
+- A file without speech produces an empty SRT body or a VTT with only its header.
+
 ## Text stream
 
 `Content-Type: text/plain; charset=utf-8`. Each segment is a complete line:
@@ -89,7 +173,9 @@ buffer limits.
 Blank lines are heartbeats. Require the final `# complete` line. On failure,
 `# error {"type":"error",...}` replaces completion. A closed connection without
 a terminal marker means incomplete output. Text is diarized when enabled, and
-has `UNKNOWN` labels otherwise. CLI text files contain transcript lines only.
+has `UNKNOWN` labels otherwise. With `per_channel` the label starts with the
+channel: `[0.0-1.2 CH0 SPEAKER_00] Hello there.` CLI text files contain transcript
+lines only.
 
 ## Full JSON
 
@@ -203,20 +289,21 @@ reaching the application use Waitress's own diagnostics.
 ## Errors, safeguards, and limits
 
 Option, authentication, upload, and prerequisite errors before streaming use
-normal HTTP JSON errors. For full JSON, processing errors also use HTTP statuses.
+normal HTTP JSON errors. For full JSON, SRT, and VTT, processing errors also use
+HTTP statuses.
 For text/JSONL/SSE, HTTP 200 can be followed by a terminal error because headers
 have already been sent. Always consume the terminal record/marker.
 
 | Status | Examples |
 | --- | --- |
-| 400 | Missing file, invalid/repeated option, text with audio |
+| 400 | Missing file, invalid/repeated option, audio or word times with text/srt/vtt |
 | 401 | Missing or invalid configured bearer token |
 | 413 | Upload exceeds `MAX_UPLOAD_BYTES` |
-| 422 | Invalid/unsupported media, duration or audio-output limit |
+| 422 | Invalid/unsupported media; duration, channel-count, or audio-output limit |
 | 503 | Capacity, circuit cooldown, unavailable/misconfigured backend |
 | 504 | Processing deadline exceeded |
 
-Defaults: upload 512 MiB, duration 7200 s, job deadline 3600 s, no pending jobs,
+Defaults: upload 512 MiB, duration 7200 s (all channels combined), two channels, job deadline 3600 s, no pending jobs,
 queue wait 5 s, one retry, CPU fallback disabled, circuit opens after three
 backend failures for 30 s. `MAX_PENDING` allows a bounded queue; one inference
 job runs at a time per service. Streaming buffers at most 16 events and applies

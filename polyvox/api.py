@@ -8,15 +8,17 @@ import threading
 import uuid
 from pathlib import Path
 
-from flask import Flask, g, jsonify, request
+from flask import Flask, Response, g, jsonify, request
 from werkzeug.exceptions import HTTPException
 
 from .config import Settings, boolean
 from .errors import BackendFailure, Busy, ConfigurationError, TranscriberError
+from .output import STREAM_FORMATS, SUBTITLES, validate_output
 from .service import TranscriptionService
 from .streaming import stream_response
 
 logger = logging.getLogger("waitress")
+SUBTITLE_TYPES = {"srt": "application/x-subrip; charset=utf-8", "vtt": "text/vtt; charset=utf-8"}
 
 
 def create_app(settings: Settings | None = None, service=None) -> Flask:
@@ -138,14 +140,11 @@ def create_app(settings: Settings | None = None, service=None) -> Flask:
 
             try:
                 output_format = option("format", "text")
-                if output_format not in ("text", "json", "sse", "jsonl"):
-                    raise ValueError("format must be text, json, sse, or jsonl")
                 options = {
-                    "diarization": boolean(option("diarization", str(settings.diarization))),
-                    "include_audio": boolean(option("include_audio", str(settings.include_audio))),
+                    name: boolean(option(name, str(getattr(settings, name))))
+                    for name in ("diarization", "include_audio", "include_words", "per_channel")
                 }
-                if output_format == "text" and options["include_audio"]:
-                    raise ValueError("include_audio requires json, jsonl, or sse")
+                validate_output(output_format, service.options(**options))
             except (ValueError, ConfigurationError) as exc:
                 return jsonify(error=str(exc)), 400
             file = request.files.get("file")
@@ -158,12 +157,19 @@ def create_app(settings: Settings | None = None, service=None) -> Flask:
             file.save(source)
             if not source.stat().st_size:
                 return jsonify(error="File is empty"), 400
-            if output_format in ("text", "sse", "jsonl"):
+            if output_format in STREAM_FORMATS:
                 response = stream_response(
                     service, source, cleanup, g.request_id, output_format, **options
                 )
                 handed_off = True
                 return response
+            if output_format in SUBTITLES:
+                # Subtitles cannot carry a completion marker. Finish before sending any
+                # headers so every failure keeps its HTTP error status.
+                return Response(
+                    service.subtitles(source, output_format, **options),
+                    content_type=SUBTITLE_TYPES[output_format],
+                )
             return jsonify(service.transcribe(source, **options))
         finally:
             if not handed_off:

@@ -1,0 +1,24 @@
+$kind: http-request
+order: 26000
+method: POST
+url: '{{base_url}}/transcribe?format=srt&include_words=true'
+queryParams:
+- key: format
+  value: srt
+- key: include_words
+  value: 'true'
+body:
+  type: formdata
+  content:
+  - key: file
+    type: file
+    src: tests/fixtures/jfk.wav
+scripts:
+- type: afterResponse
+  language: text/javascript
+  code: |-
+    pm.test("HTTP 400", () => pm.response.to.have.status(400));
+    pm.test("The structured-only option is explained", () => {
+      pm.expect(pm.response.json().error).to.eql("include_words requires json, jsonl, or sse");
+    });
+name: Invalid SRT with word times

@@ -1,8 +1,8 @@
 {
   "info": {
     "_postman_id": "238ad78e-6ba4-53dd-8e39-4c6bb8d3319c",
-    "name": "Polyvox API v1.0.0",
-    "description": "![Polyvox](https://raw.githubusercontent.com/jchristn/Polyvox/main/assets/logo-dark.png)\n\n# Polyvox API v1.0.0\n\nTranscribe audio/video with optional online speaker diarization and optional audio\nclips. Choose a readable text stream, complete JSON, JSONL, or SSE. The service\nfeeds a shared PCM stream to independently replaceable speech-recognition and\ndiarization providers. Final text and speaker labels arrive together, once per\nsegment.\n\n## Start here\n\n1. Start Polyvox with `docker compose up --build`, or follow the native setup guide.\n2. Import `Polyvox.postman_collection.json` and `Polyvox.local.postman_environment.json`.\n3. Select **Polyvox - Local** in the environment selector.\n4. Set `base_url` and, if the server requires authentication, the local `api_token` value.\n5. For local uploads, set Postman's **Settings > General > Working directory** to\n   the project root. The bundled sample then resolves as `tests/fixtures/jfk.wav`.\n   You can also select a local file in a request's **Body > form-data > file** row.\n6. Send **Service status / Readiness**, then a request in **Transcribe your audio**.\n\nThe desktop app can read local files. In the web app, use the Desktop Agent.\nCollection/environment imports contain paths, not the audio files themselves.\nDo not add a multipart Content-Type header; Postman generates its boundary.\n\n## Variables\n\nPostman uses **double braces**, for example `{{base_url}}` and `{{diarization}}`.\nThe collection provides defaults, and the selected environment overrides them.\nKeep real bearer tokens in local values or your own private environment; the\nsupplied environment contains an empty, masked token field.\n\n| Variable | Default | Purpose |\n| --- | --- | --- |\n| `base_url` | `http://127.0.0.1:8000` | Service origin, without a trailing slash; change for staging/production |\n| `api_token` | empty | Service bearer token when `API_TOKEN` is configured; not a Postman or Hugging Face token |\n| `audio_file` | `tests/fixtures/jfk.wav` | File for editable transcription requests, relative to the working directory |\n| `output_format` | `json` | `text`, `json`, `jsonl`, or `sse` for the configured-output request |\n| `diarization` | `true` | Enable speaker labels for editable requests |\n| `include_audio` | `false` | Include base64 WAV clips in structured responses |\n| `fixture_audio_file` | `tests/fixtures/jfk.wav` | Known speech fixture used by the acceptance suite |\n| `invalid_audio_file` | `openapi.yaml` | Non-media file used deliberately by error tests |\n| `expected_text` | `country` | Recognized word checked only in acceptance requests |\n| `expected_language_prefix` | `en` | Language prefix checked only in acceptance requests |\n\nEditable requests use your `audio_file`, `diarization`, and `include_audio`\nvariables. The configured-output request also uses `output_format`.\nThe text request explicitly disables audio. Fixed acceptance cases intentionally\nkeep their format and boolean combinations fixed so that changing an exploratory\nvariable cannot remove coverage. Both groups reuse `base_url` and `api_token`.\nIf you select a file through the picker, Postman may replace that request's\n`{{audio_file}}` reference with a fixed path; restore it to share the variable again.\n\n## Requests and outputs\n\nEvery transcription request is a multipart POST to `/transcribe`, with a required\n`file` field. `format`, `diarization`, and `include_audio` may appear in the query\nor as multipart text fields. Use each option once; duplicate values are rejected,\nincluding duplicates split between query and body.\n\n| Format | Content-Type | Completion |\n| --- | --- | --- |\n| `text` | `text/plain` | Timestamped speaker lines, then `# complete` |\n| `json` | `application/json` | One complete transcript object |\n| `jsonl` | `application/x-ndjson` | One JSON event per line, ending with `complete` |\n| `sse` | `text/event-stream` | Named events with JSON `data`, ending with `complete` |\n\nA segment contains `start`, `end`, `len`, `text`, and `speaker`. Times are seconds,\nwith `len = end - start`. Disabled diarization uses `UNKNOWN`; enabled labels\nsuch as `SPEAKER_00` are local to the session and are estimates, not identities.\nUnassigned speech may also be `UNKNOWN`.\n\nWhen audio is enabled, each structured segment includes `audio` with `encoding`\n`base64`, `content_type` `audio/wav`, `sample_rate` 16000, `channels` 1, and `data`.\nDecode `data` to obtain a complete PCM16 WAV for that source interval. It contains\nthe normalized mixed source, not an isolated speaker. Text with audio enabled\nreturns 400. Audio output is capped by the server's `MAX_AUDIO_BYTES`.\n\nFor JSONL/SSE, append each `segment` by its zero-based `id`; all have `final: true`.\n`started`, `attempt`, and optional `heartbeat` events precede or accompany results.\nAn `attempt` can repeat only before any segment is emitted. There is no later\nspeaker relabeling, automatic replay after publication, or resumable event ID.\nRequire `complete` and verify `segment_count`. Disconnects or terminal `error`\nevents leave an incomplete transcript. Postman test scripts inspect the finished\nresponse; the server still emits incremental data.\n\nHTTP accepts an uploaded file, then decodes and processes it. Live microphone\nPCM input is available through the Python library, not this multipart endpoint.\n\n## Health, authentication, and recovery\n\n`GET /`, `HEAD /`, and `GET /ready` are public. Other operations inherit the\ncollection bearer token. An empty token is fine when the service has no\n`API_TOKEN`. Readiness checks installed prerequisites and circuit state; it does\nnot perform a model inference. `/metrics` reports job/circuit state.\n`POST /clear-models` succeeds while idle; active work returns 503.\n\n| HTTP status / stream error status | Meaning |\n| --- | --- |\n| 400 | Missing file, invalid/repeated option, or audio requested with text |\n| 401 | Missing/invalid required bearer token |\n| 413 | Upload exceeds the server limit |\n| 422 | Invalid media, excessive duration, or excessive emitted audio |\n| 503 | Busy, backend unavailable, or circuit cooldown; respect Retry-After when present |\n| 504 | Processing deadline exceeded |\n\nFor JSON, failures use normal HTTP status codes. For text/JSONL/SSE, a response\ncan start with HTTP 200 and subsequently fail in its terminal marker/event.\nA successful HTTP status by itself is therefore insufficient for streams.\nWorkers are isolated, admission is bounded, and jobs are cancelled on detected\ndisconnects. Jobs are not persisted across server failure.\n\n## Collection organization\n\n- **Service status**: public health/readiness and authenticated metrics.\n- **Transcribe your audio**: editable requests using your variables, with saved\n  response examples for JSON, text, SSE, JSONL, and audio clips.\n- **Acceptance suite**: 21 fixed scenarios, including every diarization/audio\n  combination in SSE/JSONL, form options, authentication policy, malformed media,\n  recovery, and model release. Run sequentially against an idle test instance.\n  Intentional error responses pass when they match the expected contract.\n\nThe default models are Nemotron 3.5 ASR Streaming 0.6B and Nemotron 3 Diarization.\nDocker images include both; native installations use the setup guides. Models\nand providers are configured on the server, independently of these request options.\n\n[REST API](https://github.com/jchristn/Polyvox/blob/main/REST_API.md) ·\n[OpenAPI contract](https://github.com/jchristn/Polyvox/blob/main/openapi.yaml) ·\n[Python library](https://github.com/jchristn/Polyvox/blob/main/LIBRARY.md) ·\n[Testing](https://github.com/jchristn/Polyvox/blob/main/TESTING.md)\n",
+    "name": "Polyvox API v1.1.0",
+    "description": "![Polyvox](https://raw.githubusercontent.com/jchristn/Polyvox/main/assets/logo-dark.png)\n\n# Polyvox API v1.1.0\n\nTranscribe audio/video with optional online speaker diarization and optional audio\nclips. Choose a readable text stream, complete JSON, JSONL, SSE, SRT, or WebVTT. The service\nfeeds a shared PCM stream to independently replaceable speech-recognition and\ndiarization providers. Final text and speaker labels arrive together, once per\nsegment.\n\n## Start here\n\n1. Start Polyvox with `docker compose up --build`, or follow the native setup guide.\n2. Import `Polyvox.postman_collection.json` and `Polyvox.local.postman_environment.json`.\n3. Select **Polyvox - Local** in the environment selector.\n4. Set `base_url` and, if the server requires authentication, the local `api_token` value.\n5. For local uploads, set Postman's **Settings > General > Working directory** to\n   the project root. The bundled sample then resolves as `tests/fixtures/jfk.wav`.\n   You can also select a local file in a request's **Body > form-data > file** row.\n6. Send **Service status / Readiness**, then a request in **Transcribe your audio**.\n\nThe desktop app can read local files. In the web app, use the Desktop Agent.\nCollection/environment imports contain paths, not the audio files themselves.\nDo not add a multipart Content-Type header; Postman generates its boundary.\n\n## Variables\n\nPostman uses **double braces**, for example `{{base_url}}` and `{{diarization}}`.\nThe collection provides defaults, and the selected environment overrides them.\nKeep real bearer tokens in local values or your own private environment; the\nsupplied environment contains an empty, masked token field.\n\n| Variable | Default | Purpose |\n| --- | --- | --- |\n| `base_url` | `http://127.0.0.1:8000` | Service origin, without a trailing slash; change for staging/production |\n| `api_token` | empty | Service bearer token when `API_TOKEN` is configured; not a Postman or Hugging Face token |\n| `audio_file` | `tests/fixtures/jfk.wav` | File for editable transcription requests, relative to the working directory |\n| `output_format` | `json` | `text`, `json`, `jsonl`, `sse`, `srt`, or `vtt` for the configured-output request |\n| `diarization` | `true` | Enable speaker labels for editable requests |\n| `include_audio` | `false` | Include base64 WAV clips in structured responses |\n| `include_words` | `false` | Include word times in structured responses |\n| `per_channel` | `false` | Transcribe each audio channel separately |\n| `fixture_audio_file` | `tests/fixtures/jfk.wav` | Known speech fixture used by the acceptance suite |\n| `invalid_audio_file` | `openapi.yaml` | Non-media file used deliberately by error tests |\n| `expected_text` | `country` | Recognized word checked only in acceptance requests |\n| `expected_language_prefix` | `en` | Language prefix checked only in acceptance requests |\n\nEditable requests use your `audio_file`, `diarization`, `include_audio`,\n`include_words`, and `per_channel` variables. The configured-output request also\nuses `output_format`. The text, SRT, and VTT requests explicitly disable audio and\nword times. Fixed acceptance cases intentionally\nkeep their format and boolean combinations fixed so that changing an exploratory\nvariable cannot remove coverage. Both groups reuse `base_url` and `api_token`.\nIf you select a file through the picker, Postman may replace that request's\n`{{audio_file}}` reference with a fixed path; restore it to share the variable again.\n\n## Requests and outputs\n\nEvery transcription request is a multipart POST to `/transcribe`, with a required\n`file` field. `format`, `diarization`, `include_audio`, `include_words`, and\n`per_channel` may appear in the query or as multipart text fields. Use each option once; duplicate values are rejected,\nincluding duplicates split between query and body.\n\n| Format | Content-Type | Completion |\n| --- | --- | --- |\n| `text` | `text/plain` | Timestamped speaker lines, then `# complete` |\n| `json` | `application/json` | One complete transcript object |\n| `jsonl` | `application/x-ndjson` | One JSON event per line, ending with `complete` |\n| `sse` | `text/event-stream` | Named events with JSON `data`, ending with `complete` |\n| `srt` | `application/x-subrip` | Sent only when complete; failures are HTTP errors |\n| `vtt` | `text/vtt` | Sent only when complete; failures are HTTP errors |\n\nA segment contains `start`, `end`, `len`, `text`, and `speaker`. Times are seconds,\nwith `len = end - start`. Disabled diarization uses `UNKNOWN`; enabled labels\nsuch as `SPEAKER_00` are local to the session and are estimates, not identities.\nUnassigned speech may also be `UNKNOWN`.\n\nWith `include_words`, each segment has `words`, a list of `text`, `start`, and `end`.\nWith `per_channel`, each segment has a zero-based `channel`, segments from all\nchannels are ordered by `start`, and speaker labels are local to their channel.\nCombined channel duration counts against `MAX_DURATION`.\n\nWhen audio is enabled, each structured segment includes `audio` with `encoding`\n`base64`, `content_type` `audio/wav`, `sample_rate` 16000, `channels` 1, and `data`.\nDecode `data` to obtain a complete PCM16 WAV for that source interval. It contains\nthe normalized mixed source (or the segment's channel with `per_channel`), not an\nisolated speaker. Text, SRT, or VTT with audio or word times enabled returns 400. Audio output is capped by the server's `MAX_AUDIO_BYTES`.\n\nFor JSONL/SSE, append each `segment` by its zero-based `id`; all have `final: true`.\n`started`, `attempt`, and optional `heartbeat` events precede or accompany results.\nAn `attempt` can repeat only before any segment is emitted. There is no later\nspeaker relabeling, automatic replay after publication, or resumable event ID.\nRequire `complete` and verify `segment_count`. Disconnects or terminal `error`\nevents leave an incomplete transcript. Postman test scripts inspect the finished\nresponse; the server still emits incremental data.\n\nHTTP accepts an uploaded file, then decodes and processes it. Live microphone\nPCM input is available through the Python library, not this multipart endpoint.\n\n## Health, authentication, and recovery\n\n`GET /`, `HEAD /`, and `GET /ready` are public. Other operations inherit the\ncollection bearer token. An empty token is fine when the service has no\n`API_TOKEN`. Readiness checks installed prerequisites and circuit state; it does\nnot perform a model inference. `/metrics` reports job/circuit state.\n`POST /clear-models` succeeds while idle; active work returns 503.\n\n| HTTP status / stream error status | Meaning |\n| --- | --- |\n| 400 | Missing file, invalid/repeated option, or audio/word times requested with text, SRT, or VTT |\n| 401 | Missing/invalid required bearer token |\n| 413 | Upload exceeds the server limit |\n| 422 | Invalid media, too many channels, excessive duration, or excessive emitted audio |\n| 503 | Busy, backend unavailable, or circuit cooldown; respect Retry-After when present |\n| 504 | Processing deadline exceeded |\n\nFor JSON, SRT, and VTT, failures use normal HTTP status codes. For text/JSONL/SSE, a response\ncan start with HTTP 200 and subsequently fail in its terminal marker/event.\nA successful HTTP status by itself is therefore insufficient for streams.\nWorkers are isolated, admission is bounded, and jobs are cancelled on detected\ndisconnects. Jobs are not persisted across server failure.\n\n## Collection organization\n\n- **Service status**: public health/readiness and authenticated metrics.\n- **Transcribe your audio**: editable requests using your variables, with saved\n  response examples for JSON, text, SSE, JSONL, SRT, VTT, and audio clips.\n- **Acceptance suite**: 26 fixed scenarios, including every diarization/audio\n  combination in SSE/JSONL, word times, per-channel output, subtitles, form options, authentication policy, malformed media,\n  recovery, and model release. Run sequentially against an idle test instance.\n  Intentional error responses pass when they match the expected contract.\n\nThe default models are Nemotron 3.5 ASR Streaming 0.6B and Nemotron 3 Diarization.\nDocker images include both; native installations use the setup guides. Models\nand providers are configured on the server, independently of these request options.\n\n[REST API](https://github.com/jchristn/Polyvox/blob/main/REST_API.md) ·\n[OpenAPI contract](https://github.com/jchristn/Polyvox/blob/main/openapi.yaml) ·\n[Python library](https://github.com/jchristn/Polyvox/blob/main/LIBRARY.md) ·\n[Testing](https://github.com/jchristn/Polyvox/blob/main/TESTING.md)\n",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -38,7 +38,7 @@
       "key": "output_format",
       "value": "json",
       "type": "string",
-      "description": "Configured request output: text, json, jsonl, or sse."
+      "description": "Configured output: text, json, jsonl, sse, srt, or vtt."
     },
     {
       "key": "diarization",
@@ -50,7 +50,19 @@
       "key": "include_audio",
       "value": "false",
       "type": "string",
-      "description": "Include base64 WAV clips in structured output; text requires false."
+      "description": "Include base64 WAV clips in structured output; text, srt, and vtt require false."
+    },
+    {
+      "key": "include_words",
+      "value": "false",
+      "type": "string",
+      "description": "Include word times in structured output; text, srt, and vtt require false."
+    },
+    {
+      "key": "per_channel",
+      "value": "false",
+      "type": "string",
+      "description": "Transcribe each audio channel separately."
     },
     {
       "key": "fixture_audio_file",
@@ -115,7 +127,7 @@
             "auth": {
               "type": "noauth"
             },
-            "description": "### Liveness\n\nPublic process liveness. Does not initialize models; expect status ok.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Liveness\n\nPublic process liveness. Does not initialize models; expect status ok.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -148,7 +160,7 @@
             "auth": {
               "type": "noauth"
             },
-            "description": "### Liveness Head\n\nPublic HEAD liveness. Expect 200 and an empty body.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Liveness Head\n\nPublic HEAD liveness. Expect 200 and an empty body.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -183,7 +195,7 @@
             "auth": {
               "type": "noauth"
             },
-            "description": "### Readiness\n\nPublic prerequisites/circuit check. Expect ready; this is not an inference benchmark.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Readiness\n\nPublic prerequisites/circuit check. Expect ready; this is not an inference benchmark.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -217,7 +229,7 @@
               ],
               "query": []
             },
-            "description": "### Metrics\n\nAuthenticated job/circuit counters. Reports streaming-engine and the configured device.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Metrics\n\nAuthenticated job/circuit counters. Reports streaming-engine and the configured device.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -254,7 +266,7 @@
             "method": "POST",
             "header": [],
             "url": {
-              "raw": "{{base_url}}/transcribe?format={{output_format}}&diarization={{diarization}}&include_audio={{include_audio}}",
+              "raw": "{{base_url}}/transcribe?format={{output_format}}&diarization={{diarization}}&include_audio={{include_audio}}&include_words={{include_words}}&per_channel={{per_channel}}",
               "host": [
                 "{{base_url}}"
               ],
@@ -265,7 +277,7 @@
                 {
                   "key": "format",
                   "value": "{{output_format}}",
-                  "description": "text, json, jsonl, or sse; text cannot include audio."
+                  "description": "text, json, jsonl, sse, srt, or vtt."
                 },
                 {
                   "key": "diarization",
@@ -276,6 +288,16 @@
                   "key": "include_audio",
                   "value": "{{include_audio}}",
                   "description": "Base64 PCM16 WAV clips in structured segments."
+                },
+                {
+                  "key": "include_words",
+                  "value": "{{include_words}}",
+                  "description": "Word text, start, and end in structured segments."
+                },
+                {
+                  "key": "per_channel",
+                  "value": "{{per_channel}}",
+                  "description": "Transcribe channels separately; adds channel to each segment."
                 }
               ]
             },
@@ -290,7 +312,7 @@
                 }
               ]
             },
-            "description": "### Configured output (query options)\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `{{diarization}}` and `{{include_audio}}` independently. The text request fixes audio to false. The configured-output request uses `{{output_format}}`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
+            "description": "### Configured output (query options)\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `{{diarization}}`, `{{include_audio}}`, `{{include_words}}`, and `{{per_channel}}` independently. The text, SRT, and VTT requests fix audio and word times to false. The configured-output request uses `{{output_format}}`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. SRT and VTT are sent only when complete; failures use HTTP error statuses. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
           },
           "event": [
             {
@@ -324,6 +346,10 @@
                   "    segments = emitted.map(e => e.segment);",
                   "    metadata = complete.metadata;",
                   "    pm.expect(complete.segment_count).to.eql(segments.length);",
+                  "  } else if (contentType.includes(\"application/x-subrip\") || contentType.includes(\"text/vtt\")) {",
+                  "    if (contentType.includes(\"text/vtt\")) pm.expect(text).to.match(/^WEBVTT\\n\\n/);",
+                  "    pm.expect(text === \"\" || text.endsWith(\"\\n\\n\")).to.eql(true);",
+                  "    return;",
                   "  } else {",
                   "    pm.expect(contentType).to.include(\"text/plain\");",
                   "    pm.expect(text).to.match(/# complete\\n$/);",
@@ -345,6 +371,12 @@
                   "      pm.expect(s.audio.channels).to.eql(1);",
                   "      pm.expect(s.audio.data).to.match(/^UklGR/);",
                   "    } else pm.expect(s).not.to.have.property(\"audio\");",
+                  "    if (metadata.include_words) {",
+                  "      pm.expect(s.words.map(w => w.text).join(\" \")).to.eql(s.text);",
+                  "    } else pm.expect(s).not.to.have.property(\"words\");",
+                  "    if (metadata.per_channel) {",
+                  "      pm.expect(s.channel).to.be.within(0, metadata.channels - 1);",
+                  "    } else pm.expect(s).not.to.have.property(\"channel\");",
                   "  });",
                   "});"
                 ]
@@ -358,7 +390,7 @@
                 "method": "POST",
                 "header": [],
                 "url": {
-                  "raw": "{{base_url}}/transcribe?format=json&diarization=true&include_audio=false",
+                  "raw": "{{base_url}}/transcribe?format=json&diarization=true&include_audio=false&include_words=false&per_channel=false",
                   "host": [
                     "{{base_url}}"
                   ],
@@ -369,7 +401,7 @@
                     {
                       "key": "format",
                       "value": "json",
-                      "description": "text, json, jsonl, or sse; text cannot include audio."
+                      "description": "text, json, jsonl, sse, srt, or vtt."
                     },
                     {
                       "key": "diarization",
@@ -380,6 +412,16 @@
                       "key": "include_audio",
                       "value": "false",
                       "description": "Base64 PCM16 WAV clips in structured segments."
+                    },
+                    {
+                      "key": "include_words",
+                      "value": "false",
+                      "description": "Word text, start, and end in structured segments."
+                    },
+                    {
+                      "key": "per_channel",
+                      "value": "false",
+                      "description": "Transcribe channels separately; adds channel to each segment."
                     }
                   ]
                 },
@@ -394,7 +436,7 @@
                     }
                   ]
                 },
-                "description": "### Configured output (query options)\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `true` and `false` independently. The text request fixes audio to false. The configured-output request uses `json`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
+                "description": "### Configured output (query options)\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `true`, `false`, `false`, and `false` independently. The text, SRT, and VTT requests fix audio and word times to false. The configured-output request uses `json`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. SRT and VTT are sent only when complete; failures use HTTP error statuses. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
               },
               "status": "OK",
               "code": 200,
@@ -421,7 +463,7 @@
                 "method": "POST",
                 "header": [],
                 "url": {
-                  "raw": "{{base_url}}/transcribe?format=json&diarization=true&include_audio=true",
+                  "raw": "{{base_url}}/transcribe?format=json&diarization=true&include_audio=true&include_words=false&per_channel=false",
                   "host": [
                     "{{base_url}}"
                   ],
@@ -432,7 +474,7 @@
                     {
                       "key": "format",
                       "value": "json",
-                      "description": "text, json, jsonl, or sse; text cannot include audio."
+                      "description": "text, json, jsonl, sse, srt, or vtt."
                     },
                     {
                       "key": "diarization",
@@ -443,6 +485,16 @@
                       "key": "include_audio",
                       "value": "true",
                       "description": "Base64 PCM16 WAV clips in structured segments."
+                    },
+                    {
+                      "key": "include_words",
+                      "value": "false",
+                      "description": "Word text, start, and end in structured segments."
+                    },
+                    {
+                      "key": "per_channel",
+                      "value": "false",
+                      "description": "Transcribe channels separately; adds channel to each segment."
                     }
                   ]
                 },
@@ -457,7 +509,7 @@
                     }
                   ]
                 },
-                "description": "### Configured output (query options)\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `true` and `true` independently. The text request fixes audio to false. The configured-output request uses `json`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
+                "description": "### Configured output (query options)\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `true`, `true`, `false`, and `false` independently. The text, SRT, and VTT requests fix audio and word times to false. The configured-output request uses `json`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. SRT and VTT are sent only when complete; failures use HTTP error statuses. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
               },
               "status": "OK",
               "code": 200,
@@ -508,7 +560,7 @@
                 {
                   "key": "format",
                   "value": "json",
-                  "description": "text, json, jsonl, or sse; text cannot include audio.",
+                  "description": "text, json, jsonl, sse, srt, or vtt.",
                   "type": "text"
                 },
                 {
@@ -522,10 +574,22 @@
                   "value": "{{include_audio}}",
                   "description": "Base64 PCM16 WAV clips in structured segments.",
                   "type": "text"
+                },
+                {
+                  "key": "include_words",
+                  "value": "{{include_words}}",
+                  "description": "Word text, start, and end in structured segments.",
+                  "type": "text"
+                },
+                {
+                  "key": "per_channel",
+                  "value": "{{per_channel}}",
+                  "description": "Transcribe channels separately; adds channel to each segment.",
+                  "type": "text"
                 }
               ]
             },
-            "description": "### Full JSON (multipart options)\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are multipart text fields in this example; do not repeat them in the query. Set `{{diarization}}` and `{{include_audio}}` independently. The text request fixes audio to false. The configured-output request uses `{{output_format}}`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
+            "description": "### Full JSON (multipart options)\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are multipart text fields in this example; do not repeat them in the query. Set `{{diarization}}`, `{{include_audio}}`, `{{include_words}}`, and `{{per_channel}}` independently. The text, SRT, and VTT requests fix audio and word times to false. The configured-output request uses `{{output_format}}`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. SRT and VTT are sent only when complete; failures use HTTP error statuses. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
           },
           "event": [
             {
@@ -559,6 +623,10 @@
                   "    segments = emitted.map(e => e.segment);",
                   "    metadata = complete.metadata;",
                   "    pm.expect(complete.segment_count).to.eql(segments.length);",
+                  "  } else if (contentType.includes(\"application/x-subrip\") || contentType.includes(\"text/vtt\")) {",
+                  "    if (contentType.includes(\"text/vtt\")) pm.expect(text).to.match(/^WEBVTT\\n\\n/);",
+                  "    pm.expect(text === \"\" || text.endsWith(\"\\n\\n\")).to.eql(true);",
+                  "    return;",
                   "  } else {",
                   "    pm.expect(contentType).to.include(\"text/plain\");",
                   "    pm.expect(text).to.match(/# complete\\n$/);",
@@ -580,6 +648,12 @@
                   "      pm.expect(s.audio.channels).to.eql(1);",
                   "      pm.expect(s.audio.data).to.match(/^UklGR/);",
                   "    } else pm.expect(s).not.to.have.property(\"audio\");",
+                  "    if (metadata.include_words) {",
+                  "      pm.expect(s.words.map(w => w.text).join(\" \")).to.eql(s.text);",
+                  "    } else pm.expect(s).not.to.have.property(\"words\");",
+                  "    if (metadata.per_channel) {",
+                  "      pm.expect(s.channel).to.be.within(0, metadata.channels - 1);",
+                  "    } else pm.expect(s).not.to.have.property(\"channel\");",
                   "  });",
                   "});"
                 ]
@@ -614,7 +688,7 @@
                     {
                       "key": "format",
                       "value": "json",
-                      "description": "text, json, jsonl, or sse; text cannot include audio.",
+                      "description": "text, json, jsonl, sse, srt, or vtt.",
                       "type": "text"
                     },
                     {
@@ -628,10 +702,22 @@
                       "value": "false",
                       "description": "Base64 PCM16 WAV clips in structured segments.",
                       "type": "text"
+                    },
+                    {
+                      "key": "include_words",
+                      "value": "false",
+                      "description": "Word text, start, and end in structured segments.",
+                      "type": "text"
+                    },
+                    {
+                      "key": "per_channel",
+                      "value": "false",
+                      "description": "Transcribe channels separately; adds channel to each segment.",
+                      "type": "text"
                     }
                   ]
                 },
-                "description": "### Full JSON (multipart options)\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are multipart text fields in this example; do not repeat them in the query. Set `true` and `false` independently. The text request fixes audio to false. The configured-output request uses `json`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
+                "description": "### Full JSON (multipart options)\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are multipart text fields in this example; do not repeat them in the query. Set `true`, `false`, `false`, and `false` independently. The text, SRT, and VTT requests fix audio and word times to false. The configured-output request uses `json`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. SRT and VTT are sent only when complete; failures use HTTP error statuses. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
               },
               "status": "OK",
               "code": 200,
@@ -679,7 +765,7 @@
                     {
                       "key": "format",
                       "value": "json",
-                      "description": "text, json, jsonl, or sse; text cannot include audio.",
+                      "description": "text, json, jsonl, sse, srt, or vtt.",
                       "type": "text"
                     },
                     {
@@ -693,10 +779,22 @@
                       "value": "true",
                       "description": "Base64 PCM16 WAV clips in structured segments.",
                       "type": "text"
+                    },
+                    {
+                      "key": "include_words",
+                      "value": "false",
+                      "description": "Word text, start, and end in structured segments.",
+                      "type": "text"
+                    },
+                    {
+                      "key": "per_channel",
+                      "value": "false",
+                      "description": "Transcribe channels separately; adds channel to each segment.",
+                      "type": "text"
                     }
                   ]
                 },
-                "description": "### Full JSON (multipart options)\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are multipart text fields in this example; do not repeat them in the query. Set `true` and `true` independently. The text request fixes audio to false. The configured-output request uses `json`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
+                "description": "### Full JSON (multipart options)\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are multipart text fields in this example; do not repeat them in the query. Set `true`, `true`, `false`, and `false` independently. The text, SRT, and VTT requests fix audio and word times to false. The configured-output request uses `json`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. SRT and VTT are sent only when complete; failures use HTTP error statuses. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
               },
               "status": "OK",
               "code": 200,
@@ -726,7 +824,7 @@
             "method": "POST",
             "header": [],
             "url": {
-              "raw": "{{base_url}}/transcribe?format=text&diarization={{diarization}}&include_audio=false",
+              "raw": "{{base_url}}/transcribe?format=text&diarization={{diarization}}&include_audio=false&include_words=false&per_channel={{per_channel}}",
               "host": [
                 "{{base_url}}"
               ],
@@ -737,7 +835,7 @@
                 {
                   "key": "format",
                   "value": "text",
-                  "description": "text, json, jsonl, or sse; text cannot include audio."
+                  "description": "text, json, jsonl, sse, srt, or vtt."
                 },
                 {
                   "key": "diarization",
@@ -748,6 +846,16 @@
                   "key": "include_audio",
                   "value": "false",
                   "description": "Base64 PCM16 WAV clips in structured segments."
+                },
+                {
+                  "key": "include_words",
+                  "value": "false",
+                  "description": "Word text, start, and end in structured segments."
+                },
+                {
+                  "key": "per_channel",
+                  "value": "{{per_channel}}",
+                  "description": "Transcribe channels separately; adds channel to each segment."
                 }
               ]
             },
@@ -762,7 +870,7 @@
                 }
               ]
             },
-            "description": "### Text captions\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `{{diarization}}` and `{{include_audio}}` independently. The text request fixes audio to false. The configured-output request uses `{{output_format}}`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
+            "description": "### Text captions\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `{{diarization}}`, `{{include_audio}}`, `{{include_words}}`, and `{{per_channel}}` independently. The text, SRT, and VTT requests fix audio and word times to false. The configured-output request uses `{{output_format}}`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. SRT and VTT are sent only when complete; failures use HTTP error statuses. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
           },
           "event": [
             {
@@ -796,6 +904,10 @@
                   "    segments = emitted.map(e => e.segment);",
                   "    metadata = complete.metadata;",
                   "    pm.expect(complete.segment_count).to.eql(segments.length);",
+                  "  } else if (contentType.includes(\"application/x-subrip\") || contentType.includes(\"text/vtt\")) {",
+                  "    if (contentType.includes(\"text/vtt\")) pm.expect(text).to.match(/^WEBVTT\\n\\n/);",
+                  "    pm.expect(text === \"\" || text.endsWith(\"\\n\\n\")).to.eql(true);",
+                  "    return;",
                   "  } else {",
                   "    pm.expect(contentType).to.include(\"text/plain\");",
                   "    pm.expect(text).to.match(/# complete\\n$/);",
@@ -817,6 +929,12 @@
                   "      pm.expect(s.audio.channels).to.eql(1);",
                   "      pm.expect(s.audio.data).to.match(/^UklGR/);",
                   "    } else pm.expect(s).not.to.have.property(\"audio\");",
+                  "    if (metadata.include_words) {",
+                  "      pm.expect(s.words.map(w => w.text).join(\" \")).to.eql(s.text);",
+                  "    } else pm.expect(s).not.to.have.property(\"words\");",
+                  "    if (metadata.per_channel) {",
+                  "      pm.expect(s.channel).to.be.within(0, metadata.channels - 1);",
+                  "    } else pm.expect(s).not.to.have.property(\"channel\");",
                   "  });",
                   "});"
                 ]
@@ -830,7 +948,7 @@
                 "method": "POST",
                 "header": [],
                 "url": {
-                  "raw": "{{base_url}}/transcribe?format=text&diarization=true&include_audio=false",
+                  "raw": "{{base_url}}/transcribe?format=text&diarization=true&include_audio=false&include_words=false&per_channel=false",
                   "host": [
                     "{{base_url}}"
                   ],
@@ -841,7 +959,7 @@
                     {
                       "key": "format",
                       "value": "text",
-                      "description": "text, json, jsonl, or sse; text cannot include audio."
+                      "description": "text, json, jsonl, sse, srt, or vtt."
                     },
                     {
                       "key": "diarization",
@@ -852,6 +970,16 @@
                       "key": "include_audio",
                       "value": "false",
                       "description": "Base64 PCM16 WAV clips in structured segments."
+                    },
+                    {
+                      "key": "include_words",
+                      "value": "false",
+                      "description": "Word text, start, and end in structured segments."
+                    },
+                    {
+                      "key": "per_channel",
+                      "value": "false",
+                      "description": "Transcribe channels separately; adds channel to each segment."
                     }
                   ]
                 },
@@ -866,7 +994,7 @@
                     }
                   ]
                 },
-                "description": "### Text captions\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `true` and `false` independently. The text request fixes audio to false. The configured-output request uses `text`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
+                "description": "### Text captions\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `true`, `false`, `false`, and `false` independently. The text, SRT, and VTT requests fix audio and word times to false. The configured-output request uses `text`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. SRT and VTT are sent only when complete; failures use HTTP error statuses. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
               },
               "status": "OK",
               "code": 200,
@@ -896,7 +1024,7 @@
             "method": "POST",
             "header": [],
             "url": {
-              "raw": "{{base_url}}/transcribe?format=sse&diarization={{diarization}}&include_audio={{include_audio}}",
+              "raw": "{{base_url}}/transcribe?format=sse&diarization={{diarization}}&include_audio={{include_audio}}&include_words={{include_words}}&per_channel={{per_channel}}",
               "host": [
                 "{{base_url}}"
               ],
@@ -907,7 +1035,7 @@
                 {
                   "key": "format",
                   "value": "sse",
-                  "description": "text, json, jsonl, or sse; text cannot include audio."
+                  "description": "text, json, jsonl, sse, srt, or vtt."
                 },
                 {
                   "key": "diarization",
@@ -918,6 +1046,16 @@
                   "key": "include_audio",
                   "value": "{{include_audio}}",
                   "description": "Base64 PCM16 WAV clips in structured segments."
+                },
+                {
+                  "key": "include_words",
+                  "value": "{{include_words}}",
+                  "description": "Word text, start, and end in structured segments."
+                },
+                {
+                  "key": "per_channel",
+                  "value": "{{per_channel}}",
+                  "description": "Transcribe channels separately; adds channel to each segment."
                 }
               ]
             },
@@ -932,7 +1070,7 @@
                 }
               ]
             },
-            "description": "### SSE events\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `{{diarization}}` and `{{include_audio}}` independently. The text request fixes audio to false. The configured-output request uses `{{output_format}}`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
+            "description": "### SSE events\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `{{diarization}}`, `{{include_audio}}`, `{{include_words}}`, and `{{per_channel}}` independently. The text, SRT, and VTT requests fix audio and word times to false. The configured-output request uses `{{output_format}}`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. SRT and VTT are sent only when complete; failures use HTTP error statuses. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
           },
           "event": [
             {
@@ -966,6 +1104,10 @@
                   "    segments = emitted.map(e => e.segment);",
                   "    metadata = complete.metadata;",
                   "    pm.expect(complete.segment_count).to.eql(segments.length);",
+                  "  } else if (contentType.includes(\"application/x-subrip\") || contentType.includes(\"text/vtt\")) {",
+                  "    if (contentType.includes(\"text/vtt\")) pm.expect(text).to.match(/^WEBVTT\\n\\n/);",
+                  "    pm.expect(text === \"\" || text.endsWith(\"\\n\\n\")).to.eql(true);",
+                  "    return;",
                   "  } else {",
                   "    pm.expect(contentType).to.include(\"text/plain\");",
                   "    pm.expect(text).to.match(/# complete\\n$/);",
@@ -987,6 +1129,12 @@
                   "      pm.expect(s.audio.channels).to.eql(1);",
                   "      pm.expect(s.audio.data).to.match(/^UklGR/);",
                   "    } else pm.expect(s).not.to.have.property(\"audio\");",
+                  "    if (metadata.include_words) {",
+                  "      pm.expect(s.words.map(w => w.text).join(\" \")).to.eql(s.text);",
+                  "    } else pm.expect(s).not.to.have.property(\"words\");",
+                  "    if (metadata.per_channel) {",
+                  "      pm.expect(s.channel).to.be.within(0, metadata.channels - 1);",
+                  "    } else pm.expect(s).not.to.have.property(\"channel\");",
                   "  });",
                   "});"
                 ]
@@ -1000,7 +1148,7 @@
                 "method": "POST",
                 "header": [],
                 "url": {
-                  "raw": "{{base_url}}/transcribe?format=sse&diarization=true&include_audio=false",
+                  "raw": "{{base_url}}/transcribe?format=sse&diarization=true&include_audio=false&include_words=false&per_channel=false",
                   "host": [
                     "{{base_url}}"
                   ],
@@ -1011,7 +1159,7 @@
                     {
                       "key": "format",
                       "value": "sse",
-                      "description": "text, json, jsonl, or sse; text cannot include audio."
+                      "description": "text, json, jsonl, sse, srt, or vtt."
                     },
                     {
                       "key": "diarization",
@@ -1022,6 +1170,16 @@
                       "key": "include_audio",
                       "value": "false",
                       "description": "Base64 PCM16 WAV clips in structured segments."
+                    },
+                    {
+                      "key": "include_words",
+                      "value": "false",
+                      "description": "Word text, start, and end in structured segments."
+                    },
+                    {
+                      "key": "per_channel",
+                      "value": "false",
+                      "description": "Transcribe channels separately; adds channel to each segment."
                     }
                   ]
                 },
@@ -1036,7 +1194,7 @@
                     }
                   ]
                 },
-                "description": "### SSE events\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `true` and `false` independently. The text request fixes audio to false. The configured-output request uses `sse`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
+                "description": "### SSE events\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `true`, `false`, `false`, and `false` independently. The text, SRT, and VTT requests fix audio and word times to false. The configured-output request uses `sse`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. SRT and VTT are sent only when complete; failures use HTTP error statuses. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
               },
               "status": "OK",
               "code": 200,
@@ -1066,7 +1224,7 @@
             "method": "POST",
             "header": [],
             "url": {
-              "raw": "{{base_url}}/transcribe?format=jsonl&diarization={{diarization}}&include_audio={{include_audio}}",
+              "raw": "{{base_url}}/transcribe?format=jsonl&diarization={{diarization}}&include_audio={{include_audio}}&include_words={{include_words}}&per_channel={{per_channel}}",
               "host": [
                 "{{base_url}}"
               ],
@@ -1077,7 +1235,7 @@
                 {
                   "key": "format",
                   "value": "jsonl",
-                  "description": "text, json, jsonl, or sse; text cannot include audio."
+                  "description": "text, json, jsonl, sse, srt, or vtt."
                 },
                 {
                   "key": "diarization",
@@ -1088,6 +1246,16 @@
                   "key": "include_audio",
                   "value": "{{include_audio}}",
                   "description": "Base64 PCM16 WAV clips in structured segments."
+                },
+                {
+                  "key": "include_words",
+                  "value": "{{include_words}}",
+                  "description": "Word text, start, and end in structured segments."
+                },
+                {
+                  "key": "per_channel",
+                  "value": "{{per_channel}}",
+                  "description": "Transcribe channels separately; adds channel to each segment."
                 }
               ]
             },
@@ -1102,7 +1270,7 @@
                 }
               ]
             },
-            "description": "### JSONL events\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `{{diarization}}` and `{{include_audio}}` independently. The text request fixes audio to false. The configured-output request uses `{{output_format}}`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
+            "description": "### JSONL events\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `{{diarization}}`, `{{include_audio}}`, `{{include_words}}`, and `{{per_channel}}` independently. The text, SRT, and VTT requests fix audio and word times to false. The configured-output request uses `{{output_format}}`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. SRT and VTT are sent only when complete; failures use HTTP error statuses. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
           },
           "event": [
             {
@@ -1136,6 +1304,10 @@
                   "    segments = emitted.map(e => e.segment);",
                   "    metadata = complete.metadata;",
                   "    pm.expect(complete.segment_count).to.eql(segments.length);",
+                  "  } else if (contentType.includes(\"application/x-subrip\") || contentType.includes(\"text/vtt\")) {",
+                  "    if (contentType.includes(\"text/vtt\")) pm.expect(text).to.match(/^WEBVTT\\n\\n/);",
+                  "    pm.expect(text === \"\" || text.endsWith(\"\\n\\n\")).to.eql(true);",
+                  "    return;",
                   "  } else {",
                   "    pm.expect(contentType).to.include(\"text/plain\");",
                   "    pm.expect(text).to.match(/# complete\\n$/);",
@@ -1157,6 +1329,12 @@
                   "      pm.expect(s.audio.channels).to.eql(1);",
                   "      pm.expect(s.audio.data).to.match(/^UklGR/);",
                   "    } else pm.expect(s).not.to.have.property(\"audio\");",
+                  "    if (metadata.include_words) {",
+                  "      pm.expect(s.words.map(w => w.text).join(\" \")).to.eql(s.text);",
+                  "    } else pm.expect(s).not.to.have.property(\"words\");",
+                  "    if (metadata.per_channel) {",
+                  "      pm.expect(s.channel).to.be.within(0, metadata.channels - 1);",
+                  "    } else pm.expect(s).not.to.have.property(\"channel\");",
                   "  });",
                   "});"
                 ]
@@ -1170,7 +1348,7 @@
                 "method": "POST",
                 "header": [],
                 "url": {
-                  "raw": "{{base_url}}/transcribe?format=jsonl&diarization=true&include_audio=false",
+                  "raw": "{{base_url}}/transcribe?format=jsonl&diarization=true&include_audio=false&include_words=false&per_channel=false",
                   "host": [
                     "{{base_url}}"
                   ],
@@ -1181,7 +1359,7 @@
                     {
                       "key": "format",
                       "value": "jsonl",
-                      "description": "text, json, jsonl, or sse; text cannot include audio."
+                      "description": "text, json, jsonl, sse, srt, or vtt."
                     },
                     {
                       "key": "diarization",
@@ -1192,6 +1370,16 @@
                       "key": "include_audio",
                       "value": "false",
                       "description": "Base64 PCM16 WAV clips in structured segments."
+                    },
+                    {
+                      "key": "include_words",
+                      "value": "false",
+                      "description": "Word text, start, and end in structured segments."
+                    },
+                    {
+                      "key": "per_channel",
+                      "value": "false",
+                      "description": "Transcribe channels separately; adds channel to each segment."
                     }
                   ]
                 },
@@ -1206,7 +1394,7 @@
                     }
                   ]
                 },
-                "description": "### JSONL events\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `true` and `false` independently. The text request fixes audio to false. The configured-output request uses `jsonl`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
+                "description": "### JSONL events\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `true`, `false`, `false`, and `false` independently. The text, SRT, and VTT requests fix audio and word times to false. The configured-output request uses `jsonl`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. SRT and VTT are sent only when complete; failures use HTTP error statuses. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
               },
               "status": "OK",
               "code": 200,
@@ -1228,12 +1416,412 @@
               "body": "{\"type\":\"started\",\"request_id\":\"0123456789abcdef0123456789abcdef\"}\n{\"type\":\"attempt\",\"request_id\":\"0123456789abcdef0123456789abcdef\",\"attempt\":1,\"reset\":true,\"device\":\"cpu\",\"requested_device\":\"cpu\"}\n{\"type\":\"segment\",\"request_id\":\"0123456789abcdef0123456789abcdef\",\"attempt\":1,\"id\":0,\"final\":true,\"segment\":{\"start\":0.96,\"end\":2.56,\"len\":1.6,\"text\":\"And so my fellow Americans\",\"speaker\":\"SPEAKER_00\"}}\n{\"type\":\"complete\",\"request_id\":\"0123456789abcdef0123456789abcdef\",\"segment_count\":1,\"language\":\"en-US\",\"metadata\":{\"backend\":\"streaming-engine\",\"asr_provider\":\"nemo\",\"diarization_provider\":\"nemo\",\"asr_model\":\"models/nemotron-asr.gguf\",\"diarization_model\":\"models/nemotron-diar.gguf\",\"device\":\"cpu\",\"diarization_device\":\"cpu\",\"diarization\":true,\"include_audio\":false,\"alignment\":\"word-timestamps\",\"single_pass\":true,\"requested_device\":\"cpu\",\"attempts\":1}}\n"
             }
           ]
+        },
+        {
+          "id": "326483f6-9e97-5849-ac6c-2a244c0c2471",
+          "name": "SRT subtitles",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/transcribe?format=srt&diarization={{diarization}}&include_audio=false&include_words=false&per_channel={{per_channel}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transcribe"
+              ],
+              "query": [
+                {
+                  "key": "format",
+                  "value": "srt",
+                  "description": "text, json, jsonl, sse, srt, or vtt."
+                },
+                {
+                  "key": "diarization",
+                  "value": "{{diarization}}",
+                  "description": "Enable speaker labels; false emits UNKNOWN."
+                },
+                {
+                  "key": "include_audio",
+                  "value": "false",
+                  "description": "Base64 PCM16 WAV clips in structured segments."
+                },
+                {
+                  "key": "include_words",
+                  "value": "false",
+                  "description": "Word text, start, and end in structured segments."
+                },
+                {
+                  "key": "per_channel",
+                  "value": "{{per_channel}}",
+                  "description": "Transcribe channels separately; adds channel to each segment."
+                }
+              ]
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "{{audio_file}}",
+                  "description": "Your local file; configure audio_file or select one with the file picker."
+                }
+              ]
+            },
+            "description": "### SRT subtitles\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `{{diarization}}`, `{{include_audio}}`, `{{include_words}}`, and `{{per_channel}}` independently. The text, SRT, and VTT requests fix audio and word times to false. The configured-output request uses `{{output_format}}`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. SRT and VTT are sent only when complete; failures use HTTP error statuses. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Complete, finalized output\", () => {",
+                  "  const contentType = pm.response.headers.get(\"Content-Type\") || \"\";",
+                  "  const text = pm.response.text();",
+                  "  let segments, metadata;",
+                  "  if (contentType.includes(\"application/json\")) {",
+                  "    const body = pm.response.json();",
+                  "    segments = body.segments;",
+                  "    metadata = body.metadata;",
+                  "    pm.expect(body.segment_count).to.eql(segments.length);",
+                  "  } else if (contentType.includes(\"text/event-stream\") ||",
+                  "             contentType.includes(\"application/x-ndjson\")) {",
+                  "    const sse = contentType.includes(\"text/event-stream\");",
+                  "    const events = text.split(/\\r?\\n/).filter(l => sse ? l.startsWith(\"data: \") : l.trim())",
+                  "      .map(l => JSON.parse(sse ? l.slice(6) : l));",
+                  "    const complete = events[events.length - 1];",
+                  "    pm.expect(complete.type).to.eql(\"complete\");",
+                  "    pm.expect(events.some(e => e.type === \"error\")).to.eql(false);",
+                  "    const emitted = events.filter(e => e.type === \"segment\");",
+                  "    emitted.forEach((e, i) => {",
+                  "      pm.expect(e.id).to.eql(i);",
+                  "      pm.expect(e.final).to.eql(true);",
+                  "    });",
+                  "    segments = emitted.map(e => e.segment);",
+                  "    metadata = complete.metadata;",
+                  "    pm.expect(complete.segment_count).to.eql(segments.length);",
+                  "  } else if (contentType.includes(\"application/x-subrip\") || contentType.includes(\"text/vtt\")) {",
+                  "    if (contentType.includes(\"text/vtt\")) pm.expect(text).to.match(/^WEBVTT\\n\\n/);",
+                  "    pm.expect(text === \"\" || text.endsWith(\"\\n\\n\")).to.eql(true);",
+                  "    return;",
+                  "  } else {",
+                  "    pm.expect(contentType).to.include(\"text/plain\");",
+                  "    pm.expect(text).to.match(/# complete\\n$/);",
+                  "    pm.expect(text).not.to.include(\"# error \");",
+                  "    return;",
+                  "  }",
+                  "  pm.expect(metadata.single_pass).to.eql(true);",
+                  "  segments.forEach(s => {",
+                  "    pm.expect(s.start).to.be.at.least(0);",
+                  "    pm.expect(s.end).to.be.at.least(s.start);",
+                  "    pm.expect(s.len).to.be.closeTo(s.end - s.start, 0.000001);",
+                  "    pm.expect(s.text).to.be.a(\"string\");",
+                  "    pm.expect(s.speaker).to.be.a(\"string\");",
+                  "    if (!metadata.diarization) pm.expect(s.speaker).to.eql(\"UNKNOWN\");",
+                  "    if (metadata.include_audio) {",
+                  "      pm.expect(s.audio.encoding).to.eql(\"base64\");",
+                  "      pm.expect(s.audio.content_type).to.eql(\"audio/wav\");",
+                  "      pm.expect(s.audio.sample_rate).to.eql(16000);",
+                  "      pm.expect(s.audio.channels).to.eql(1);",
+                  "      pm.expect(s.audio.data).to.match(/^UklGR/);",
+                  "    } else pm.expect(s).not.to.have.property(\"audio\");",
+                  "    if (metadata.include_words) {",
+                  "      pm.expect(s.words.map(w => w.text).join(\" \")).to.eql(s.text);",
+                  "    } else pm.expect(s).not.to.have.property(\"words\");",
+                  "    if (metadata.per_channel) {",
+                  "      pm.expect(s.channel).to.be.within(0, metadata.channels - 1);",
+                  "    } else pm.expect(s).not.to.have.property(\"channel\");",
+                  "  });",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 / SRT / single-segment excerpt",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/transcribe?format=srt&diarization=true&include_audio=false&include_words=false&per_channel=false",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "transcribe"
+                  ],
+                  "query": [
+                    {
+                      "key": "format",
+                      "value": "srt",
+                      "description": "text, json, jsonl, sse, srt, or vtt."
+                    },
+                    {
+                      "key": "diarization",
+                      "value": "true",
+                      "description": "Enable speaker labels; false emits UNKNOWN."
+                    },
+                    {
+                      "key": "include_audio",
+                      "value": "false",
+                      "description": "Base64 PCM16 WAV clips in structured segments."
+                    },
+                    {
+                      "key": "include_words",
+                      "value": "false",
+                      "description": "Word text, start, and end in structured segments."
+                    },
+                    {
+                      "key": "per_channel",
+                      "value": "false",
+                      "description": "Transcribe channels separately; adds channel to each segment."
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "file",
+                      "type": "file",
+                      "src": "{{audio_file}}",
+                      "description": "Your local file; configure audio_file or select one with the file picker."
+                    }
+                  ]
+                },
+                "description": "### SRT subtitles\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `true`, `false`, `false`, and `false` independently. The text, SRT, and VTT requests fix audio and word times to false. The configured-output request uses `srt`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. SRT and VTT are sent only when complete; failures use HTTP error statuses. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/x-subrip; charset=utf-8"
+                },
+                {
+                  "key": "X-Request-ID",
+                  "value": "0123456789abcdef0123456789abcdef"
+                },
+                {
+                  "key": "Cache-Control",
+                  "value": "no-store"
+                }
+              ],
+              "cookie": [],
+              "body": "1\n00:00:00,960 --> 00:00:02,560\nSPEAKER_00: And so my fellow Americans\n\n"
+            }
+          ]
+        },
+        {
+          "id": "ee247549-aaf2-526e-b376-8b3f5c9110d8",
+          "name": "WebVTT subtitles",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/transcribe?format=vtt&diarization={{diarization}}&include_audio=false&include_words=false&per_channel={{per_channel}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transcribe"
+              ],
+              "query": [
+                {
+                  "key": "format",
+                  "value": "vtt",
+                  "description": "text, json, jsonl, sse, srt, or vtt."
+                },
+                {
+                  "key": "diarization",
+                  "value": "{{diarization}}",
+                  "description": "Enable speaker labels; false emits UNKNOWN."
+                },
+                {
+                  "key": "include_audio",
+                  "value": "false",
+                  "description": "Base64 PCM16 WAV clips in structured segments."
+                },
+                {
+                  "key": "include_words",
+                  "value": "false",
+                  "description": "Word text, start, and end in structured segments."
+                },
+                {
+                  "key": "per_channel",
+                  "value": "{{per_channel}}",
+                  "description": "Transcribe channels separately; adds channel to each segment."
+                }
+              ]
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "{{audio_file}}",
+                  "description": "Your local file; configure audio_file or select one with the file picker."
+                }
+              ]
+            },
+            "description": "### WebVTT subtitles\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `{{diarization}}`, `{{include_audio}}`, `{{include_words}}`, and `{{per_channel}}` independently. The text, SRT, and VTT requests fix audio and word times to false. The configured-output request uses `{{output_format}}`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. SRT and VTT are sent only when complete; failures use HTTP error statuses. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Complete, finalized output\", () => {",
+                  "  const contentType = pm.response.headers.get(\"Content-Type\") || \"\";",
+                  "  const text = pm.response.text();",
+                  "  let segments, metadata;",
+                  "  if (contentType.includes(\"application/json\")) {",
+                  "    const body = pm.response.json();",
+                  "    segments = body.segments;",
+                  "    metadata = body.metadata;",
+                  "    pm.expect(body.segment_count).to.eql(segments.length);",
+                  "  } else if (contentType.includes(\"text/event-stream\") ||",
+                  "             contentType.includes(\"application/x-ndjson\")) {",
+                  "    const sse = contentType.includes(\"text/event-stream\");",
+                  "    const events = text.split(/\\r?\\n/).filter(l => sse ? l.startsWith(\"data: \") : l.trim())",
+                  "      .map(l => JSON.parse(sse ? l.slice(6) : l));",
+                  "    const complete = events[events.length - 1];",
+                  "    pm.expect(complete.type).to.eql(\"complete\");",
+                  "    pm.expect(events.some(e => e.type === \"error\")).to.eql(false);",
+                  "    const emitted = events.filter(e => e.type === \"segment\");",
+                  "    emitted.forEach((e, i) => {",
+                  "      pm.expect(e.id).to.eql(i);",
+                  "      pm.expect(e.final).to.eql(true);",
+                  "    });",
+                  "    segments = emitted.map(e => e.segment);",
+                  "    metadata = complete.metadata;",
+                  "    pm.expect(complete.segment_count).to.eql(segments.length);",
+                  "  } else if (contentType.includes(\"application/x-subrip\") || contentType.includes(\"text/vtt\")) {",
+                  "    if (contentType.includes(\"text/vtt\")) pm.expect(text).to.match(/^WEBVTT\\n\\n/);",
+                  "    pm.expect(text === \"\" || text.endsWith(\"\\n\\n\")).to.eql(true);",
+                  "    return;",
+                  "  } else {",
+                  "    pm.expect(contentType).to.include(\"text/plain\");",
+                  "    pm.expect(text).to.match(/# complete\\n$/);",
+                  "    pm.expect(text).not.to.include(\"# error \");",
+                  "    return;",
+                  "  }",
+                  "  pm.expect(metadata.single_pass).to.eql(true);",
+                  "  segments.forEach(s => {",
+                  "    pm.expect(s.start).to.be.at.least(0);",
+                  "    pm.expect(s.end).to.be.at.least(s.start);",
+                  "    pm.expect(s.len).to.be.closeTo(s.end - s.start, 0.000001);",
+                  "    pm.expect(s.text).to.be.a(\"string\");",
+                  "    pm.expect(s.speaker).to.be.a(\"string\");",
+                  "    if (!metadata.diarization) pm.expect(s.speaker).to.eql(\"UNKNOWN\");",
+                  "    if (metadata.include_audio) {",
+                  "      pm.expect(s.audio.encoding).to.eql(\"base64\");",
+                  "      pm.expect(s.audio.content_type).to.eql(\"audio/wav\");",
+                  "      pm.expect(s.audio.sample_rate).to.eql(16000);",
+                  "      pm.expect(s.audio.channels).to.eql(1);",
+                  "      pm.expect(s.audio.data).to.match(/^UklGR/);",
+                  "    } else pm.expect(s).not.to.have.property(\"audio\");",
+                  "    if (metadata.include_words) {",
+                  "      pm.expect(s.words.map(w => w.text).join(\" \")).to.eql(s.text);",
+                  "    } else pm.expect(s).not.to.have.property(\"words\");",
+                  "    if (metadata.per_channel) {",
+                  "      pm.expect(s.channel).to.be.within(0, metadata.channels - 1);",
+                  "    } else pm.expect(s).not.to.have.property(\"channel\");",
+                  "  });",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": [
+            {
+              "name": "200 / VTT / single-segment excerpt",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{base_url}}/transcribe?format=vtt&diarization=true&include_audio=false&include_words=false&per_channel=false",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "transcribe"
+                  ],
+                  "query": [
+                    {
+                      "key": "format",
+                      "value": "vtt",
+                      "description": "text, json, jsonl, sse, srt, or vtt."
+                    },
+                    {
+                      "key": "diarization",
+                      "value": "true",
+                      "description": "Enable speaker labels; false emits UNKNOWN."
+                    },
+                    {
+                      "key": "include_audio",
+                      "value": "false",
+                      "description": "Base64 PCM16 WAV clips in structured segments."
+                    },
+                    {
+                      "key": "include_words",
+                      "value": "false",
+                      "description": "Word text, start, and end in structured segments."
+                    },
+                    {
+                      "key": "per_channel",
+                      "value": "false",
+                      "description": "Transcribe channels separately; adds channel to each segment."
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "file",
+                      "type": "file",
+                      "src": "{{audio_file}}",
+                      "description": "Your local file; configure audio_file or select one with the file picker."
+                    }
+                  ]
+                },
+                "description": "### WebVTT subtitles\n\nUpload `{{audio_file}}` with request-scoped options from the selected environment. Options are query parameters; do not repeat them in the body. Set `true`, `false`, `false`, and `false` independently. The text, SRT, and VTT requests fix audio and word times to false. The configured-output request uses `vtt`; named format requests keep their advertised format. All structured segments have start/end/len, text, and speaker; optional audio contains a complete base64 WAV. Streams succeed only with complete (or # complete for text), even after HTTP 200. SRT and VTT are sent only when complete; failures use HTTP error statuses. Tests validate the contract without assuming your audio contains English or particular words. Saved responses are shortened, single-segment excerpts from the bundled fixture; counts reflect the excerpt."
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "text/vtt; charset=utf-8"
+                },
+                {
+                  "key": "X-Request-ID",
+                  "value": "0123456789abcdef0123456789abcdef"
+                },
+                {
+                  "key": "Cache-Control",
+                  "value": "no-store"
+                }
+              ],
+              "cookie": [],
+              "body": "WEBVTT\n\n1\n00:00:00.960 --> 00:00:02.560\nSPEAKER_00: And so my fellow Americans\n\n"
+            }
+          ]
         }
       ]
     },
     {
       "name": "Acceptance suite",
-      "description": "21 fixed scenarios. Run sequentially against an idle test server using the known fixture. Error responses are intentional. This folder calls /clear-models and performs real inference.",
+      "description": "26 fixed scenarios. Run sequentially against an idle test server using the known fixture. Error responses are intentional. This folder calls /clear-models and performs real inference.",
       "item": [
         {
           "id": "588c8d7c-87a9-540a-807d-aaec6235d711",
@@ -1252,7 +1840,7 @@
             "auth": {
               "type": "noauth"
             },
-            "description": "### Liveness\n\nPublic process liveness. Does not initialize models; expect status ok.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Liveness\n\nPublic process liveness. Does not initialize models; expect status ok.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -1285,7 +1873,7 @@
             "auth": {
               "type": "noauth"
             },
-            "description": "### Liveness Head\n\nPublic HEAD liveness. Expect 200 and an empty body.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Liveness Head\n\nPublic HEAD liveness. Expect 200 and an empty body.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -1320,7 +1908,7 @@
             "auth": {
               "type": "noauth"
             },
-            "description": "### Readiness\n\nPublic prerequisites/circuit check. Expect ready; this is not an inference benchmark.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Readiness\n\nPublic prerequisites/circuit check. Expect ready; this is not an inference benchmark.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -1354,7 +1942,7 @@
               ],
               "query": []
             },
-            "description": "### Metrics\n\nAuthenticated job/circuit counters. Reports streaming-engine and the configured device.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Metrics\n\nAuthenticated job/circuit counters. Reports streaming-engine and the configured device.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -1397,7 +1985,7 @@
             "auth": {
               "type": "noauth"
             },
-            "description": "### Authentication Policy\n\nDeliberately omits authentication. Expect 401 when api_token is populated, otherwise 200. Match this variable to the server's API_TOKEN policy.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Authentication Policy\n\nDeliberately omits authentication. Expect 401 when api_token is populated, otherwise 200. Match this variable to the server's API_TOKEN policy.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -1436,7 +2024,7 @@
               ],
               "query": []
             },
-            "description": "### Missing File\n\nDeliberately omits the multipart file. Expect 400.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Missing File\n\nDeliberately omits the multipart file. Expect 400.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -1475,7 +2063,7 @@
                 }
               ]
             },
-            "description": "### Invalid Format\n\nUses an unsupported format. Expect 400 before inference.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Invalid Format\n\nUses an unsupported format. Expect 400 before inference.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -1485,7 +2073,7 @@
                 "exec": [
                   "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));",
                   "pm.test(\"Invalid format is explained\", () => {",
-                  "  pm.expect(pm.response.json().error).to.eql(\"format must be text, json, sse, or jsonl\");",
+                  "  pm.expect(pm.response.json().error).to.eql(\"format must be text, json, sse, jsonl, srt, or vtt\");",
                   "});"
                 ]
               }
@@ -1525,7 +2113,7 @@
                 }
               ]
             },
-            "description": "### Invalid Media\n\nUploads invalid_audio_file, which must not be audio/video. Full JSON processing should return HTTP 422.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Invalid Media\n\nUploads invalid_audio_file, which must not be audio/video. Full JSON processing should return HTTP 422.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -1578,7 +2166,7 @@
                 }
               ]
             },
-            "description": "### Invalid Media Stream\n\nUploads invalid_audio_file using SSE. Expect HTTP 200 followed by terminal invalid_media/422, and no complete event.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Invalid Media Stream\n\nUploads invalid_audio_file using SSE. Expect HTTP 200 followed by terminal invalid_media/422, and no complete event.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -1629,7 +2217,7 @@
                 }
               ]
             },
-            "description": "### Transcribe Text\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Transcribe Text\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -1682,7 +2270,7 @@
                 }
               ]
             },
-            "description": "### Transcribe Json\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Transcribe Json\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -1759,7 +2347,7 @@
                 }
               ]
             },
-            "description": "### Transcribe Json With Audio\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Transcribe Json With Audio\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -1810,7 +2398,7 @@
               ],
               "query": []
             },
-            "description": "### Clear Models\n\nConfirm models are released while idle. Each job releases its own models; active work returns 503. Run against an idle test instance.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Clear Models\n\nConfirm models are released while idle. Each job releases its own models; active work returns 503. Run against an idle test instance.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -1871,7 +2459,7 @@
                 }
               ]
             },
-            "description": "### Transcribe Sse\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Transcribe Sse\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -1952,7 +2540,7 @@
                 }
               ]
             },
-            "description": "### Transcribe Jsonl\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Transcribe Jsonl\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -2033,7 +2621,7 @@
                 }
               ]
             },
-            "description": "### Transcribe Sse Diar False Audio True\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Transcribe Sse Diar False Audio True\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -2114,7 +2702,7 @@
                 }
               ]
             },
-            "description": "### Transcribe Jsonl Diar False Audio True\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Transcribe Jsonl Diar False Audio True\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -2195,7 +2783,7 @@
                 }
               ]
             },
-            "description": "### Transcribe Sse Diar True Audio False\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Transcribe Sse Diar True Audio False\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -2276,7 +2864,7 @@
                 }
               ]
             },
-            "description": "### Transcribe Jsonl Diar True Audio False\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Transcribe Jsonl Diar True Audio False\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -2357,7 +2945,7 @@
                 }
               ]
             },
-            "description": "### Transcribe Sse Diar True Audio True\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Transcribe Sse Diar True Audio True\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -2438,7 +3026,7 @@
                 }
               ]
             },
-            "description": "### Transcribe Jsonl Diar True Audio True\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format, diarization, and include_audio. Requests run real inference; run sequentially on a test instance."
+            "description": "### Transcribe Jsonl Diar True Audio True\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
           },
           "event": [
             {
@@ -2469,6 +3057,303 @@
                   "  pm.expect(complete.metadata.diarization).to.eql(true);",
                   "  pm.expect(complete.metadata.include_audio).to.eql(true);",
                   "  pm.expect(segments.map(e => e.segment.text).join(\" \").toLowerCase()).to.include(String(pm.variables.get(\"expected_text\")).toLowerCase());",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "id": "770bdf99-0100-56a5-8465-60c3a98ed3ac",
+          "name": "JSON / word times",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/transcribe?format=json&include_words=true",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transcribe"
+              ],
+              "query": [
+                {
+                  "key": "format",
+                  "value": "json"
+                },
+                {
+                  "key": "include_words",
+                  "value": "true"
+                }
+              ]
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "{{fixture_audio_file}}",
+                  "description": "Local file path resolved through the selected environment and working directory."
+                }
+              ]
+            },
+            "description": "### Transcribe Json Words\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Every segment carries its ordered word times\", () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.metadata.include_words).to.eql(true);",
+                  "  pm.expect(body.segments).to.be.an(\"array\").that.is.not.empty;",
+                  "  for (const segment of body.segments) {",
+                  "    pm.expect(segment.words.map(w => w.text).join(\" \")).to.eql(segment.text);",
+                  "    let previous = segment.start;",
+                  "    for (const word of segment.words) {",
+                  "      pm.expect(word.start).to.be.at.least(previous);",
+                  "      pm.expect(word.end).to.be.at.least(word.start);",
+                  "      previous = word.end;",
+                  "    }",
+                  "    pm.expect(previous).to.eql(segment.end);",
+                  "  }",
+                  "  pm.expect(body.segments.map(s => s.text).join(\" \").toLowerCase()).to.include(String(pm.variables.get(\"expected_text\")).toLowerCase());",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "id": "b93391c6-b578-5ab2-a81b-16c4cc6d6d15",
+          "name": "JSON / per channel",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/transcribe?format=json&per_channel=true",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transcribe"
+              ],
+              "query": [
+                {
+                  "key": "format",
+                  "value": "json"
+                },
+                {
+                  "key": "per_channel",
+                  "value": "true"
+                }
+              ]
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "{{fixture_audio_file}}",
+                  "description": "Local file path resolved through the selected environment and working directory."
+                }
+              ]
+            },
+            "description": "### Transcribe Json Per Channel\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"The mono fixture is channel 0\", () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.metadata.per_channel).to.eql(true);",
+                  "  pm.expect(body.metadata.channels).to.eql(1);",
+                  "  pm.expect(body.metadata.channel_languages).to.have.length(1);",
+                  "  pm.expect(body.segments).to.be.an(\"array\").that.is.not.empty;",
+                  "  body.segments.forEach(s => pm.expect(s.channel).to.eql(0));",
+                  "  pm.expect(body.segments.map(s => s.text).join(\" \").toLowerCase()).to.include(String(pm.variables.get(\"expected_text\")).toLowerCase());",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "id": "ba5fd2da-eab9-5a0e-a69c-12cc414be7fc",
+          "name": "SRT / speakers on",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/transcribe?format=srt&diarization=true",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transcribe"
+              ],
+              "query": [
+                {
+                  "key": "format",
+                  "value": "srt"
+                },
+                {
+                  "key": "diarization",
+                  "value": "true"
+                }
+              ]
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "{{fixture_audio_file}}",
+                  "description": "Local file path resolved through the selected environment and working directory."
+                }
+              ]
+            },
+            "description": "### Transcribe Srt\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Complete labelled SRT cues\", () => {",
+                  "  const text = pm.response.text();",
+                  "  pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"application/x-subrip\");",
+                  "  pm.expect(text).to.match(/^1\\n/);",
+                  "  pm.expect(text).to.match(/\\d\\d:\\d\\d:\\d\\d,\\d{3} --> \\d\\d:\\d\\d:\\d\\d,\\d{3}\\nSPEAKER_\\d\\d: /);",
+                  "  pm.expect(text.toLowerCase()).to.include(String(pm.variables.get(\"expected_text\")).toLowerCase());",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "id": "a71145ec-3341-5c30-a771-ea72cb726c0f",
+          "name": "VTT / speakers on",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/transcribe?format=vtt&diarization=true",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transcribe"
+              ],
+              "query": [
+                {
+                  "key": "format",
+                  "value": "vtt"
+                },
+                {
+                  "key": "diarization",
+                  "value": "true"
+                }
+              ]
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "{{fixture_audio_file}}",
+                  "description": "Local file path resolved through the selected environment and working directory."
+                }
+              ]
+            },
+            "description": "### Transcribe Vtt\n\nTranscribe fixture_audio_file and verify the output contract, recognized fixture text, segment durations, and successful completion. Stream cases require unique final IDs and the requested speaker/audio behavior.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Complete labelled VTT cues\", () => {",
+                  "  const text = pm.response.text();",
+                  "  pm.expect(pm.response.headers.get(\"Content-Type\")).to.include(\"text/vtt\");",
+                  "  pm.expect(text).to.match(/^WEBVTT\\n\\n1\\n/);",
+                  "  pm.expect(text).to.match(/\\d\\d:\\d\\d:\\d\\d\\.\\d{3} --> \\d\\d:\\d\\d:\\d\\d\\.\\d{3}\\nSPEAKER_\\d\\d: /);",
+                  "  pm.expect(text.toLowerCase()).to.include(String(pm.variables.get(\"expected_text\")).toLowerCase());",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "id": "4e93ecf3-dbf2-5e78-87a0-185ff69becd0",
+          "name": "Invalid SRT with word times",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/transcribe?format=srt&include_words=true",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transcribe"
+              ],
+              "query": [
+                {
+                  "key": "format",
+                  "value": "srt"
+                },
+                {
+                  "key": "include_words",
+                  "value": "true"
+                }
+              ]
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "{{fixture_audio_file}}",
+                  "description": "Local file path resolved through the selected environment and working directory."
+                }
+              ]
+            },
+            "description": "### Invalid Srt Words\n\nRequests word times with SRT, which cannot carry them. Expect 400 before inference.\n\nThis fixed acceptance case preserves its explicit option values. It uses the environment's base_url, api_token, and fixture/error-file variables. Use **Transcribe your audio** for requests controlled by output_format and the option variables. Requests run real inference; run sequentially on a test instance."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"The structured-only option is explained\", () => {",
+                  "  pm.expect(pm.response.json().error).to.eql(\"include_words requires json, jsonl, or sse\");",
                   "});"
                 ]
               }

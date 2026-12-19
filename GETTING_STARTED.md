@@ -12,7 +12,7 @@ curl -N -F 'file=@recording.wav' \
 ```
 
 The default CPU image supports Linux amd64 and arm64/v8. CPU Compose files use
-`jchristn77/polyvox-server:v1.0.0`; set `IMAGE_TAG` to select another tag.
+`jchristn77/polyvox-server:v1.1.0`; set `IMAGE_TAG` to select another tag.
 Both CPU and CUDA Dockerfiles install all application dependencies, FFmpeg,
 the matching native SDK, and the default ASR and diarization models. The model
 files total about 849 MB and are included in the image, even when diarization
@@ -38,10 +38,11 @@ mount your files read-only at another path (for example `/custom-models`) and
 set `MODEL_PATH` / `DIARIZATION_MODEL` to those container paths. Avoid mounting
 an empty directory over `/models`, which hides the included weights. Native
 host absolute paths are not valid container paths. Environment options include `DIARIZATION`,
-`INCLUDE_AUDIO`, `MODEL_PATH`, `DIARIZATION_MODEL`, `JOB_TIMEOUT`,
+`INCLUDE_AUDIO`, `INCLUDE_WORDS`, `PER_CHANNEL`, `MAX_CHANNELS`, `MODEL_PATH`, `DIARIZATION_MODEL`, `JOB_TIMEOUT`,
 `MAX_UPLOAD_BYTES`, and `MAX_DURATION`; see the Compose files and
-[API reference](REST_API.md). Request flags override diarization/audio defaults.
-Text plus enabled audio is rejected, so use a structured format for clips.
+[API reference](REST_API.md). Request flags override the option
+defaults. Text and subtitles reject enabled audio or word times, so use a
+structured format for those.
 
 Images use a non-root user (uid 10001). The included weights are readable and
 root-owned. Input or custom-model mounts must be readable;
@@ -80,24 +81,25 @@ and Compose configuration.
 
 ## Publish the server image
 
-The publishing helpers follow a single required tag argument. The initial
-release tag is `v1.0.0`:
+The publishing helpers take a single required tag argument. The current
+release tag is `v1.1.0`:
 
 ```bash
-./build-server.sh v1.0.0
+./build-all.sh v1.1.0
 ```
 
 Windows Command Prompt / PowerShell:
 
 ```powershell
-.\build-server.bat v1.0.0
+.\build-all.bat v1.1.0
 ```
 
-Both use Armada's existing Docker Build Cloud builder,
+`build-all` runs `build-server`, which builds the only published image. Both use Armada's existing Docker Build Cloud builder,
 `cloud-jchristn77-jchristn77`, to build `linux/amd64` and `linux/arm64/v8` and
-**push both** `jchristn77/polyvox-server:v1.0.0` and
-`jchristn77/polyvox-server:latest`. Supplying another tag replaces `v1.0.0` in
-that pair; `latest` is always updated. The helper uses `dockerfile-cpu` with
+**push both** `jchristn77/polyvox-server:v1.1.0` and
+`jchristn77/polyvox-server:latest`. Supplying another tag replaces `v1.1.0` in
+that pair; `latest` is always updated. Both tags are then pulled into the local
+Docker image store. The helper uses `dockerfile-cpu` with
 `API_MODE=true`, so the published image starts the HTTP server by default.
 The two default models are included in the published image.
 
@@ -113,3 +115,6 @@ release workflow runs CI first, connects the same cloud builder, and invokes the
 same helper. Configure the repository secret `DOCKER_ACCESS_TOKEN` with Docker
 Hub write access and access to the cloud builder before running a release.
 The ordinary `main` push runs CI only; it does not publish an image.
+
+The Docker Hub page shows [DOCKERHUB_README.md](DOCKERHUB_README.md). Image pushes
+do not change it; update the repository overview after editing that file.

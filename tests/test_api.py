@@ -159,3 +159,111 @@ def test_request_options_reject_body_query_duplicate(settings):
         data={"diarization": "false", "file": (io.BytesIO(b"x"), "a.wav")},
     )
     assert response.status_code == 400
+
+
+def timed(result, **metadata):
+    segment = {**result["segments"][0], "words": [{"text": "Hello", "start": 0.0, "end": 1.0}]}
+    return {**result, "segments": [segment], "metadata": {"device": "cpu", **metadata}}
+
+
+@pytest.mark.parametrize("location", ["query", "body"])
+def test_new_options_are_request_scoped_and_default_off(settings, result, location):
+    seen = []
+
+    def runner(source, config, timeout):
+        seen.append((config.include_words, config.per_channel))
+        return result
+
+    api = client(settings, runner)
+    values = {"format": "json", "include_words": "true", "per_channel": "yes"}
+    for options in (values, {"format": "json"}):
+        data = {"file": (io.BytesIO(b"audio"), "a.wav")}
+        response = api.post(
+            "/transcribe",
+            query_string=options if location == "query" else None,
+            data=data if location == "query" else data | options,
+        )
+        assert response.status_code == 200
+    assert seen == [(True, True), (False, False)]
+
+
+@pytest.mark.parametrize(
+    ("fmt", "content_type", "expected"),
+    [
+        (
+            "srt",
+            "application/x-subrip; charset=utf-8",
+            "1\n00:00:00,000 --> 00:00:01,000\nSPEAKER_00: Hello\n\n",
+        ),
+        (
+            "vtt",
+            "text/vtt; charset=utf-8",
+            "WEBVTT\n\n1\n00:00:00.000 --> 00:00:01.000\nSPEAKER_00: Hello\n\n",
+        ),
+    ],
+)
+def test_subtitle_formats(settings, result, fmt, content_type, expected):
+    def runner(source, config, timeout):
+        assert config.include_words and config.diarization and not config.include_audio
+        return timed(result, diarization=True)
+
+    response = client(settings, runner).post(
+        f"/transcribe?format={fmt}&diarization=true",
+        data={"file": (io.BytesIO(b"audio"), "a.wav")},
+    )
+    assert response.status_code == 200
+    assert response.headers["Content-Type"] == content_type
+    assert response.text == expected
+    assert response.content_length == len(expected)
+
+
+@pytest.mark.parametrize("fmt", ["srt", "vtt"])
+@pytest.mark.parametrize(
+    "error", [BackendFailure("secret"), InvalidMedia("bad"), JobTimeout("deadline")]
+)
+def test_failed_subtitles_are_http_errors_not_partial_files(settings, fmt, error):
+    def runner(*args):
+        raise error
+
+    response = client(settings, runner).post(
+        f"/transcribe?format={fmt}", data={"file": (io.BytesIO(b"audio"), "a.wav")}
+    )
+    assert response.status_code == error.status
+    assert response.json["error"] == error.code
+    assert "-->" not in response.text and "WEBVTT" not in response.text
+    assert not list(Path(settings.temp_dir).iterdir())
+
+
+@pytest.mark.parametrize("fmt", ["text", "srt", "vtt"])
+@pytest.mark.parametrize("option", ["include_words", "include_audio"])
+def test_unstructured_formats_reject_structured_fields(settings, fmt, option):
+    api = client(settings, lambda *args: pytest.fail("Invalid options started work"))
+    response = api.post(
+        f"/transcribe?format={fmt}&{option}=true",
+        data={"file": (io.BytesIO(b"x"), "a.wav")},
+    )
+    assert response.status_code == 400
+    assert response.json["error"] == f"{option} requires json, jsonl, or sse"
+
+
+@pytest.mark.parametrize("option", ["include_words", "per_channel"])
+def test_new_options_reject_invalid_and_repeated_values(settings, option):
+    api = client(settings, lambda *args: pytest.fail("Invalid options started work"))
+    for query in (f"{option}=maybe", f"{option}=true&{option}=true"):
+        response = api.post(
+            "/transcribe?format=json&" + query, data={"file": (io.BytesIO(b"x"), "a.wav")}
+        )
+        assert response.status_code == 400
+
+
+def test_library_uses_the_same_subtitle_rules(settings, result):
+    service = TranscriptionService(settings, lambda *args: timed(result))
+    assert "Hello" in service.subtitles(Path("x"), "srt")
+    with pytest.raises(ValueError, match="srt or vtt"):
+        service.subtitles(Path("x"), "json")
+    for option in ("include_words", "include_audio"):
+        with pytest.raises(ValueError, match=option):
+            service.subtitles(Path("x"), "vtt", **{option: True})
+    for option in ("include_words", "per_channel"):
+        with pytest.raises(ValueError, match="boolean"):
+            service.transcribe(Path("x"), **{option: "true"})

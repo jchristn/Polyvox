@@ -193,3 +193,30 @@ def test_diarizer_can_be_replaced_independently(settings, monkeypatch):
         assert engine.metadata["diarization_provider"] == "custom_diar:create"
     assert seen == ["speaker-model-b"]
     assert engine.diarizer.closed and engine.asr.closed
+
+
+def test_word_times_are_opt_in_and_inside_the_segment(settings):
+    pcm = b"\0\0" * 16000
+    with Engine(settings, asr_factory=ASR) as engine:
+        plain = engine.push_pcm16(pcm)
+        assert "include_words" not in engine.metadata
+    with Engine(replace(settings, include_words=True), asr_factory=ASR) as engine:
+        timed = engine.push_pcm16(pcm)
+        assert engine.metadata["include_words"] is True
+    assert timed[0].pop("words") == [
+        {"text": "Hello", "start": 0, "end": 0.5},
+        {"text": "world", "start": 0.5, "end": 1},
+    ]
+    assert timed == plain
+    assert list(plain[0]) == ["start", "end", "len", "text", "speaker"]
+
+
+def test_word_times_are_clamped_with_the_segment(settings):
+    class Padded(ASR):
+        def push(self, samples):
+            return [Word(0.9, 1.05, "end"), Word(1.06, 1.08, "tail")]
+
+    with Engine(replace(settings, include_words=True), asr_factory=Padded) as engine:
+        segment = engine.push_pcm16(b"\0\0" * 16000)[0]
+    for word in segment["words"]:
+        assert word["start"] <= word["end"] <= segment["end"] == 1

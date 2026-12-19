@@ -78,3 +78,16 @@ def test_backend_exports_loaded_from_companion_library(tmp_path, monkeypatch, pl
             assert speech._directory_handles == [handle]
     finally:
         nemo.runtime.cache_clear()
+
+
+def test_forked_streams_share_the_model_and_only_the_owner_destroys_it(settings, monkeypatch):
+    runtime = Runtime(0.01)
+    monkeypatch.setattr("polyvox.providers.nemo.runtime", lambda path: runtime)
+    owner = NemoDiarizer(settings)
+    runtime.diar_create = lambda *args: pytest.fail("A fork must not load another model")
+    fork = owner.fork()
+    assert fork.model.value == owner.model.value
+    fork.close()
+    assert runtime.closed == ["stream"]
+    owner.close()
+    assert runtime.closed == ["stream", "stream", "model"]

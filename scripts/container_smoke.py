@@ -2,18 +2,37 @@
 """Exercise the built image's real HTTP server and native inference as a non-root user."""
 
 import argparse
+import io
 import json
 import subprocess
 import time
 import urllib.error
 import urllib.request
 import uuid
+import wave
+from array import array
 from pathlib import Path
+
+
+def stereo_call(path):
+    """Put the fixture on both channels, two seconds apart, so the speech overlaps."""
+    with wave.open(str(path)) as source:
+        speech = array("h", source.readframes(source.getnframes()))
+    silence = array("h", bytes(2 * 2 * 16000))
+    frames = array("h", bytes(4 * (len(speech) + len(silence))))
+    frames[0::2], frames[1::2] = speech + silence, silence + speech
+    output = io.BytesIO()
+    with wave.open(output, "wb") as target:
+        target.setnchannels(2)
+        target.setsampwidth(2)
+        target.setframerate(16000)
+        target.writeframes(frames.tobytes())
+    return output.getvalue()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", default="jchristn77/polyvox-server:v1.0.0")
+    parser.add_argument("--image", default="jchristn77/polyvox-server:v1.1.0")
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
     name = "polyvox-test-" + uuid.uuid4().hex[:10]
@@ -62,7 +81,7 @@ def main():
                     raise
                 time.sleep(1)
 
-        def upload(data, output_format="json"):
+        def upload(data, output_format="json", options="diarization=true&include_audio=true"):
             boundary = "TranscriberTestBoundary"
             body = (
                 f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
@@ -70,7 +89,7 @@ def main():
             ).encode()
             body += data + f"\r\n--{boundary}--\r\n".encode()
             request = urllib.request.Request(
-                base + "/transcribe?diarization=true&include_audio=true&format=" + output_format,
+                f"{base}/transcribe?{options}&format={output_format}",
                 data=body,
                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
             )
@@ -117,6 +136,21 @@ def main():
                 abs(e["segment"]["len"] - (e["segment"]["end"] - e["segment"]["start"])) < 1e-6
                 for e in final
             )
+        options = "per_channel=true&include_words=true"
+        with upload(stereo_call(root / "tests/fixtures/jfk.wav"), options=options) as response:
+            result = json.load(response)
+        assert result["metadata"]["channels"] == 2
+        starts = [s["start"] for s in result["segments"]]
+        assert starts == sorted(starts)
+        for channel in (0, 1):
+            own = [s for s in result["segments"] if s["channel"] == channel]
+            assert "country" in " ".join(s["text"] for s in own).lower(), result
+            assert all(" ".join(w["text"] for w in s["words"]) == s["text"] for s in own)
+        for output_format, start in (("srt", "1\n"), ("vtt", "WEBVTT\n\n1\n")):
+            audio = (root / "tests/fixtures/jfk.wav").read_bytes()
+            with upload(audio, output_format, "diarization=true") as response:
+                text = response.read().decode("utf-8")
+            assert text.startswith(start) and "SPEAKER_00: " in text and "country" in text, text
         # Prove fresh inference needs neither the network nor mounted model files.
         offline_code = """
 import sys
@@ -157,7 +191,8 @@ print("offline inference passed")
         assert uid != "0"
         print(
             f"PASS: {args.image}: readiness, invalid-media recovery, "
-            "JSON/SSE/JSONL transcription with bundled models, offline inference, "
+            "JSON/SSE/JSONL/SRT/VTT, word times, and per-channel transcription with "
+            "bundled models, offline inference, "
             f"no mounts, non-root uid={uid}"
         )
     except BaseException:

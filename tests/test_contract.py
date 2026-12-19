@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -70,7 +71,7 @@ def test_importable_postman_exports_are_current_and_parameterized():
         assert json.loads((POSTMAN / name).read_text()) == artifact
     collection = artifacts["Polyvox.postman_collection.json"]
     environment = artifacts["Polyvox.local.postman_environment.json"]
-    assert collection["info"]["name"] == "Polyvox API v1.0.0"
+    assert collection["info"]["name"] == "Polyvox API v1.1.0"
     assert "/v2.1.0/" in collection["info"]["schema"]
     assert environment["_postman_variable_scope"] == "environment"
     variables = {v["key"] for v in collection["variable"]}
@@ -80,7 +81,7 @@ def test_importable_postman_exports_are_current_and_parameterized():
     token = next(v for v in environment["values"] if v["key"] == "api_token")
     assert token["type"] == "secret" and token["value"] == ""
     items = list(exported_items(collection))
-    assert len(items) == 30
+    assert len(items) == 37
     assert len({item["id"] for item in items}) == len(items)
     assert all(item["request"]["description"] for item in items)
     assert collection["auth"]["bearer"][0]["value"] == "{{api_token}}"
@@ -162,6 +163,8 @@ def test_saved_postman_examples_match_openapi_and_audio_interval():
                 for event in events:
                     validator.validate(event)
                 assert events[-1]["type"] == "complete"
+            elif content_type.startswith(("application/x-subrip", "text/vtt")):
+                assert "SPEAKER_00: " in body and body.endswith("\n\n")
             else:
                 assert body.endswith("# complete\n")
     assert seen == {
@@ -169,4 +172,42 @@ def test_saved_postman_examples_match_openapi_and_audio_interval():
         "text/event-stream",
         "application/x-ndjson",
         "text/plain; charset=utf-8",
+        "application/x-subrip; charset=utf-8",
+        "text/vtt; charset=utf-8",
     }
+
+
+def test_openapi_matches_option_handling_and_new_outputs(settings):
+    from dataclasses import asdict
+
+    from jsonschema import Draft202012Validator
+    from test_channels import SECOND, interleave
+    from test_pipeline import ASR
+
+    from polyvox import ChannelEngine
+    from polyvox.api import SUBTITLE_TYPES
+    from polyvox.output import STREAM_FORMATS, SUBTITLES
+
+    spec = yaml.safe_load(Path("openapi.yaml").read_text())
+    operation = spec["paths"]["/transcribe"]["post"]
+    query = {p["name"]: p["schema"] for p in operation["parameters"]}
+    body = operation["requestBody"]["content"]["multipart/form-data"]["schema"]["properties"]
+    assert query == {k: v for k, v in body.items() if k != "file"}
+    assert set(query) - {"format"} <= set(asdict(settings))
+    assert set(query["format"]["enum"]) == {"json", *STREAM_FORMATS, *SUBTITLES}
+    content = operation["responses"]["200"]["content"]
+    assert {value.split(";")[0] for value in SUBTITLE_TYPES.values()} <= set(content)
+
+    config = replace(settings, include_words=True, include_audio=True)
+    with ChannelEngine(config, channels=2, asr_factory=ASR) as engine:
+        segments = engine.push_pcm16(interleave([1] * SECOND, [2] * SECOND)) + engine.finish()
+        metadata = engine.metadata | {"requested_device": "cpu", "attempts": 1}
+        transcript = {
+            "segments": segments,
+            "segment_count": len(segments),
+            "language": engine.language,
+            "metadata": metadata,
+        }
+    assert segments
+    schema = {"$ref": "#/components/schemas/Transcript", "components": spec["components"]}
+    Draft202012Validator(schema).validate(transcript)

@@ -24,11 +24,18 @@ class EventStream:
         *,
         diarization=None,
         include_audio=None,
+        include_words=None,
+        per_channel=None,
         request_id=None,
         cleanup=None,
     ):
         self.service, self.source = service, Path(source)
-        self.options = {"diarization": diarization, "include_audio": include_audio}
+        self.options = {
+            "diarization": diarization,
+            "include_audio": include_audio,
+            "include_words": include_words,
+            "per_channel": per_channel,
+        }
         service.options(**self.options)  # Validate library options before starting work.
         self.request_id = request_id or uuid.uuid4().hex
         self.cleanup = cleanup or (lambda: None)

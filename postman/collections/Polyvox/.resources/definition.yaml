@@ -1,12 +1,12 @@
 $kind: collection
-name: polyvox v1.0 — streaming speech API
-description: 'polyvox v1.0.0 accepts multipart audio/video and emits text, full JSON, JSONL, or SSE. Each
+name: polyvox v1.1 — streaming speech API
+description: 'polyvox v1.1.0 accepts multipart audio/video and emits text, full JSON, JSONL, SSE, SRT, or VTT. Each
   final segment contains start/end/len, text, and a speaker label. Set diarization and include_audio independently
   in query parameters or multipart fields; audio clips are base64 PCM16 WAVs in structured formats only.
 
 
   This collection checks append-only finalized segments, all diarization/audio combinations for SSE and
-  JSONL, full JSON with audio, text completion markers, request-scoped options, readiness, authentication,
+  JSONL, full JSON with audio, text completion markers, word times, per-channel output, subtitles, request-scoped options, readiness, authentication,
   invalid-media recovery, and stream errors. Require complete (or # complete for text) before accepting
   success. Retries happen only before the first published segment.
 

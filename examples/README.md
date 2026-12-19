@@ -7,6 +7,7 @@
 ```bash
 python examples/stream_client.py recording.wav --format sse --diarization --include-audio
 python examples/stream_client.py recording.wav --format jsonl --no-diarization --no-include-audio
+python examples/stream_client.py call.wav --include-words --per-channel
 ```
 
 Use `--url http://127.0.0.1:8000` to choose the server. Set `API_TOKEN` in the
